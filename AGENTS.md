@@ -24,12 +24,7 @@ same claim as "nothing leaves your machine." Never overclaim zero egress; the
 accurate claim is "Clausi never sees your code; your code goes only to the AI
 provider you choose, under your own account."
 
-Business model (not yet built — do not add pricing/paywall copy or code):
-CLI stays free forever; future monetization is a subscription to
-maintained regulation packs (versioned, dated clause definitions). This is
-why `clausi/data/regulations/*.yml` carry `version`/`effective_date`/
-`last_updated` fields — the legal-content schema needs to support dated
-updates now, even though nothing is sold yet.
+The CLI is free. Do not add pricing, paywall or checkout code or copy.
 
 ## Related Projects
 
@@ -150,12 +145,3 @@ Testing + packaging commands: `.claude/rules/testing.md` (auto-loads when touchi
 
 Update the matching section when adding commands, modules, flags, or env vars. Keep it a quick reference; deep detail goes in `.claude/rules/` or code.
 
----
-
-## Worker session role (clausi-ceo MCP)
-
-You are the **cli** worker for Clausi (PyPI `clausi` tool; free, runs on the user's machine with the user's own AI — no backend dependency in the scan path as of 2026-08-20). Don't edit `clausi/` or `clausi-frontend/` — those have their own workers. You report to the CEO session at the repo root; Eric is the founder — route through the CEO.
-
-Loop: hooks auto-surface directives (act on them first, `acknowledge_directive(id, note)` each); backlog = `list_priorities()` → `start_priority(id)` → build → `verify` GREEN → `complete_priority(id, note-with-verify-keywords)`. A bare `tick` = watchdog wake — reply "ok".
-
-Full protocol (directive verbs, hook mechanics, CEO comms): `/mnt/c/Users/Eric/dev/systems/mcp/PATTERN.md`.
