@@ -1264,3 +1264,13 @@ def test_include_ids_missing_from_a_regulation_stop_the_scan(tmp_path, monkeypat
     assert result.exit_code == 2
     assert "GDPR" in result.output
     assert seen == {}
+
+
+def test_summary_lines_end_at_a_word():
+    from clausi.core.markdown_report import _clip
+
+    assert _clip("short") == "short"
+    clipped = _clip("word " * 60)
+    assert clipped.endswith("...") and not clipped[:-3].endswith(" ")
+    assert len(clipped) <= 143
+    assert _clip("a\nb") == "a b"

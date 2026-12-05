@@ -89,6 +89,18 @@ def _get_priority_remediation_items(findings: List[Dict[str, Any]], limit: int =
     return candidates[:limit]
 
 
+def _clip(text: Any, limit: int = 140) -> str:
+    """One line of a finding for a summary list, cut at a word with an ellipsis.
+
+    A fixed [:100] slice ended lines mid-word ("...transparency_features, whil").
+    """
+    flat = " ".join(str(text or "").split())
+    if len(flat) <= limit:
+        return flat
+    cut = flat[:limit].rsplit(" ", 1)[0].rstrip(",;:")
+    return cut + "..."
+
+
 def _cost_label(audit_meta: Dict[str, Any]) -> str:
     """What the scan cost, or who covered it when Clausi could not meter it.
 
@@ -278,7 +290,7 @@ class MarkdownGenerator:
         if priority_items:
             lines += ["## Priority Remediation Items (Quick Wins)", ""]
             for f in priority_items:
-                lines.append(f"- `{f.get('clause_id')}` [{f.get('severity')}] {f.get('explanation', '')[:100]}")
+                lines.append(f"- `{f.get('clause_id')}` [{f.get('severity')}] {_clip(f.get('explanation', ''))}")
             lines.append("")
 
         severity_counts: Dict[str, int] = {}
@@ -362,14 +374,14 @@ class MarkdownGenerator:
         if priority_items:
             lines += ["## Priority Items", ""]
             for f in priority_items:
-                lines.append(f"- `{f.get('clause_id')}` {f.get('explanation', '')[:100]}")
+                lines.append(f"- `{f.get('clause_id')}` {_clip(f.get('explanation', ''))}")
             lines.append("")
 
         top_actions = sorted(real, key=calculate_impact_score, reverse=True)[:5]
         if top_actions:
             lines += ["## Recommended Actions", ""]
             for f in top_actions:
-                lines.append(f"- **{f.get('clause_id')}**: {f.get('explanation', '')[:100]}")
+                lines.append(f"- **{f.get('clause_id')}**: {_clip(f.get('explanation', ''))}")
             lines.append("")
 
         lines += ["## Next Steps", "",
