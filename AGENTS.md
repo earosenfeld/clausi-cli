@@ -60,7 +60,7 @@ clausi cache stats / clausi cache clear     # Local scan-result cache
 ## Tech Stack
 
 - **Framework:** Click (CLI), Rich (UI), Questionary (Interactive)
-- **Language:** Python 3.8+
+- **Language:** Python 3.10+ (3.9 and older fail: current ReportLab refuses to import; checked 2026-12-04)
 - **Config:** YAML (~/.clausi/config.yml)
 - **AI:** `anthropic` / `openai` SDKs (called directly with the user's key), or a subprocess to the user's `claude` / `codex` CLI
 

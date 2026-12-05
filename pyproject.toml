@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "clausi"
 dynamic = ["version"]
-description = "AI compliance auditing CLI"
+description = "Free compliance scanner for EU AI Act, GDPR, HIPAA, ISO 42001 and SOC 2 that runs on your own AI"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 license = "MIT"
 authors = [
     {name = "Clausi", email = "support@clausi.ai"}
@@ -17,11 +17,10 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Security",
     "Topic :: System :: Systems Administration",
@@ -45,7 +44,7 @@ dependencies = [
 [project.urls]
 "Homepage" = "https://clausi.ai"
 "Repository" = "https://github.com/earosenfeld/clausi-cli"
-"Documentation" = "https://docs.clausi.ai"
+"Documentation" = "https://github.com/earosenfeld/clausi-cli#readme"
 "Support" = "https://clausi.ai/contact"
 
 [project.scripts]
@@ -66,7 +65,7 @@ python_files = ["test_*.py"]
 
 [tool.ruff]
 line-length = 88
-target-version = "py39"
+target-version = "py310"
 select = ["E", "F", "B", "I"]
 ignore = []
 

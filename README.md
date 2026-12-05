@@ -4,7 +4,7 @@
 >
 > Free, local AI compliance auditing for **EU AI Act**, **GDPR**, **ISO 42001**, **HIPAA**, and **SOC 2**.
 
-**Python:** 3.8+ | **License:** MIT
+**Python:** 3.10+ | **License:** MIT
 
 ## Your code never goes to Clausi
 
