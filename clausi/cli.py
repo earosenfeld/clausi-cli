@@ -150,6 +150,13 @@ def _findings_at_or_above(findings: List[Dict[str, Any]], threshold: str) -> int
     )
 
 
+def _is_legacy_model(model: str) -> bool:
+    """Claude 3.x models stay in PRICING so old cache entries still price, but
+    Anthropic has retired most of them (3.5 Sonnet in 2025), so a scan with one
+    usually fails on every file."""
+    return model.startswith("claude-3")
+
+
 def _warn_if_model_unpriced(provider: str, model: str) -> None:
     """Say so when we have no published rate for the chosen model.
 
@@ -165,6 +172,11 @@ def _warn_if_model_unpriced(provider: str, model: str) -> None:
 
     pricing = ClaudeProvider.PRICING if provider == "claude" else OpenAIProvider.PRICING
     if model in pricing:
+        if _is_legacy_model(model):
+            console.print(
+                f"[yellow]'{model}' is an older model Anthropic may have retired.[/yellow] "
+                f"If every file fails, use [bold]--claude claude-opus-5[/bold] or run "
+                f"[bold]clausi config set --ai-model claude-opus-5[/bold].", highlight=False)
         return
 
     default_model = ClaudeProvider.DEFAULT_MODEL if provider == "claude" else OpenAIProvider.DEFAULT_MODEL
@@ -666,7 +678,13 @@ def show():
 
     ai_settings = config.get("ai", {})
     table.add_row("AI Provider", ai_settings.get("provider", "claude (default)"))
-    table.add_row("AI Model", ai_settings.get("model", "claude-opus-5 (default)"))
+    model_name = ai_settings.get("model")
+    if model_name:
+        from clausi.core.ai_provider import ClaudeProvider, OpenAIProvider
+        priced = {**ClaudeProvider.PRICING, **OpenAIProvider.PRICING}
+        if model_name not in priced or _is_legacy_model(model_name):
+            model_name += "  (old or unknown - run: clausi config set --ai-model claude-opus-5)"
+    table.add_row("AI Model", model_name or "claude-opus-5 (default)")
 
     api_keys = config.get("api_keys", {})
     anthropic_key = api_keys.get("anthropic", "") or os.getenv("ANTHROPIC_API_KEY", "")
@@ -789,6 +807,9 @@ def list_models():
     console.print("  [cyan]clausi scan . --claude[/cyan]                  # Default Claude model")
     console.print("  [cyan]clausi scan . --claude claude-sonnet-5[/cyan]  # Specify a model")
     console.print("  [cyan]clausi scan . --openai[/cyan]                  # Default OpenAI model")
+    console.print("\n[yellow]No API key?[/yellow] Use a coding agent you already have signed in:")
+    console.print("  [cyan]clausi scan . --claude-code[/cyan]             # Your Claude Code, its own model")
+    console.print("  [cyan]clausi scan . --codex[/cyan]                   # Your Codex CLI, its own model")
     console.print("\n[yellow]Set API keys:[/yellow]")
     console.print("  [cyan]clausi config set --anthropic-key sk-ant-...[/cyan]")
     console.print("  [cyan]clausi config set --openai-key sk-...[/cyan]")
@@ -806,7 +827,7 @@ def list_models():
 @click.option("--include", "include_clauses", multiple=True, help="Include specific clauses (can be given multiple times, e.g. --include Article-14)")
 @click.option("--exclude", "exclude_clauses", multiple=True, help="Exclude specific clauses (can be given multiple times)")
 @click.option("--preset", type=str, help="Use predefined clause preset (e.g., critical-only, high-priority)")
-@click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
+@click.option("--verbose", "-v", is_flag=True, help="Show per-file token estimates (same as --show-details)")
 @click.option("--skip-confirmation", "-y", is_flag=True, help="Skip the confirmation prompt")
 @click.option("--max-cost", type=float, help="Abort if the estimated cost exceeds this many dollars (e.g., --max-cost 1.00)")
 @click.option("--show-details", is_flag=True, help="Show per-file token estimates")
@@ -830,7 +851,8 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
           exclude_clauses: Optional[List[str]], preset: Optional[str], verbose: bool,
           skip_confirmation: bool, max_cost: Optional[float], show_details: bool, passes: int, min_severity: str, fail_on: Optional[str], ignore: Optional[List[str]],
           open_findings: bool, show_markdown: bool, show_cache_stats: Optional[bool], no_cache: bool):
-    """Run a compliance audit on your codebase. Fully local."""
+    """Run a compliance scan of your codebase on your own AI. Reports are written locally."""
+    show_details = show_details or verbose
     provider, model = _resolve_provider_and_model(claude_model, openai_model, claude_code, codex)
     _warn_if_model_unpriced(provider, model)
     api_key = _validate_and_get_api_key(provider, model)
@@ -1390,7 +1412,7 @@ def docs():
 @click.option("--skip-confirmation", "-y", is_flag=True, help="Skip cost confirmation prompt")
 def docs_generate(path, output, exclude, include, claude_model, openai_model,
                   claude_code, codex, skip_confirmation):
-    """Generate AI-powered documentation for a project - fully local.
+    """Generate AI-powered documentation for a project, on your own AI.
 
     \b
     Examples:

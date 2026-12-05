@@ -1131,3 +1131,11 @@ def test_scan_records_the_id_the_model_actually_wrote():
     finding = result["findings"][0]
     assert finding["clause_id"] == "X-1"
     assert finding["clause_id_reported"] == "X 1"
+
+
+def test_a_legacy_claude_model_gets_a_warning(capsys):
+    from clausi.cli import _warn_if_model_unpriced
+
+    _warn_if_model_unpriced("claude", "claude-3-5-sonnet-20241022")
+    out = capsys.readouterr().out
+    assert "older model" in out and "claude-opus-5" in out
