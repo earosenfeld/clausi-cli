@@ -1,4 +1,4 @@
-"""Clausi CLI - free, local, BYOK AI compliance auditing tool.
+"""Clausi CLI - free compliance scanner that runs on the user's machine with their own AI.
 
 Everything (file discovery, AI scanning, clause matching, report
 generation) runs on your machine. No Clausi account or backend is
@@ -180,8 +180,8 @@ def _resolve_provider_and_model(claude_model: Optional[str], openai_model: Optio
                                  claude_code: bool = False, codex: bool = False):
     """Resolve (provider, model) from flags, falling back to a key or local agent CLI.
 
-    Priority: explicit flag > ANTHROPIC_API_KEY > OPENAI_API_KEY >
-    a signed-in local agent CLI (Claude Code / Codex) > error.
+    Priority: explicit flag > a local agent saved by `clausi setup` >
+    ANTHROPIC_API_KEY > OPENAI_API_KEY > any signed-in local agent CLI > error.
     """
     if claude_code:
         return "claude-code", claude_model or ""
@@ -197,6 +197,14 @@ def _resolve_provider_and_model(claude_model: Optional[str], openai_model: Optio
         model = openai_model if openai_model != "" else config_module.get_ai_model("openai")
         return "openai", model
 
+    # A local agent chosen in `clausi setup` wins over a key that merely happens
+    # to be in the environment: that choice is the user saying "use my plan",
+    # and quietly switching to a metered API key would bill them for it.
+    from clausi.core.ai_provider import LOCAL_AGENT_PROVIDERS
+    saved = ((config_module.load_config() or {}).get("ai") or {}).get("provider")
+    if saved in LOCAL_AGENT_PROVIDERS and LOCAL_AGENT_PROVIDERS[saved].is_available():
+        return saved, ""
+
     if config_module.get_anthropic_key():
         return "claude", config_module.get_ai_model("claude")
 
@@ -205,7 +213,6 @@ def _resolve_provider_and_model(claude_model: Optional[str], openai_model: Optio
 
     # No API key: fall back to an agent CLI the user already has signed in.
     # This needs no key at all - it rides their existing subscription.
-    from clausi.core.ai_provider import LOCAL_AGENT_PROVIDERS
     for local_name, local_cls in LOCAL_AGENT_PROVIDERS.items():
         if local_cls.is_available():
             console.print(
@@ -566,7 +573,7 @@ def _print_coverage_summary(coverage: Dict[str, Any], ignored: List[Dict[str, st
 @click.pass_context
 @click.version_option(version=__version__, prog_name="Clausi")
 def cli(ctx):
-    """Clausi - free, local, BYOK AI compliance auditing CLI.
+    """Clausi - free compliance scanner that runs on your machine with your own AI.
 
     Everything runs on your machine. Use a coding agent you already have
     signed in (Claude Code / Codex), or bring your own Anthropic or OpenAI
@@ -1270,39 +1277,53 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
 
 @cli.command()
 def setup():
-    """Configure API keys and settings (first-time setup)."""
+    """Choose which of your own AIs runs scans, and save defaults (first-time setup)."""
+    from clausi.core.ai_provider import LOCAL_AGENT_PROVIDERS
+
+    agents = [name for name, cls in LOCAL_AGENT_PROVIDERS.items() if cls.is_available()]
     console.print(Panel.fit(
-        "Welcome to Clausi CLI Setup!\n\n"
-        "Clausi is BYOK (bring your own key) - this wizard saves your Anthropic/OpenAI key locally.",
-        title="Setup Wizard"
+        "Welcome to Clausi setup.\n\n"
+        "Scans run on this machine with your own AI: a coding agent you already\n"
+        "have signed in (Claude Code or Codex, no key needed), or your own\n"
+        "Anthropic or OpenAI API key, saved only to ~/.clausi/config.yml.",
+        title="Setup"
     ))
+    if agents:
+        found = " and ".join(LOCAL_AGENT_PROVIDERS[a].friendly_name for a in agents)
+        console.print(f"\n[green]Found {found} on this machine.[/green] "
+                      "Pick it below and there is no key to enter.")
 
-    provider = click.prompt("Which provider will you use?", type=click.Choice(["claude", "openai"]), default="claude")
+    provider = click.prompt(
+        "Which AI should run scans?",
+        type=click.Choice(agents + ["claude", "openai"]),
+        default=agents[0] if agents else "claude",
+    )
 
-    if provider == "claude":
-        api_key = click.prompt("Enter your Anthropic API key", type=str)
-    else:
-        api_key = click.prompt("Enter your OpenAI API key", type=str)
-        if not validate_openai_key(api_key):
-            console.print("[red]Error: Invalid OpenAI API key[/red]")
+    config = load_config() or {}
+    if provider in ("claude", "openai"):
+        label = "Anthropic" if provider == "claude" else "OpenAI"
+        # Hidden: an API key echoed to the terminal ends up in scrollback and recordings.
+        api_key = click.prompt(f"Paste your {label} API key", type=str, hide_input=True).strip()
+        if provider == "openai" and not validate_openai_key(api_key):
+            console.print("[red]Error: that OpenAI API key was rejected[/red]")
             sys.exit(1)
+        config.setdefault("api_keys", {})["anthropic" if provider == "claude" else "openai"] = api_key
 
-    company_name = click.prompt("Enter your company name (optional)", type=str, default="")
+    company_name = click.prompt("Company name for report covers (optional)", type=str, default="")
     regulation = click.prompt(
-        "Choose default regulation",
+        "Default regulation",
         type=click.Choice(list(get_regulations().keys())),
         default="EU-AIA"
     )
 
-    config = load_config() or {}
-    config.setdefault("api_keys", {})[provider if provider == "openai" else "anthropic"] = api_key
     config.setdefault("ai", {})["provider"] = provider
     config.setdefault("report", {})["company_name"] = company_name
     config.setdefault("regulations", {})["selected"] = [regulation]
 
     if config_module.save_config(config):
-        console.print(f"[green]{emoji('checkmark')}[/green] Setup completed successfully!")
-        console.print("\nYou can now use 'clausi scan' to start scanning your projects.")
+        console.print(f"[green]{emoji('checkmark')}[/green] Setup complete.")
+        flag = {"claude-code": "--claude-code", "codex": "--codex", "claude": "--claude", "openai": "--openai"}[provider]
+        console.print(f"\nNext: [bold]clausi scan . -r {regulation} {flag}[/bold]", highlight=False)
 
 
 @cli.group()

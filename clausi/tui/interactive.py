@@ -596,6 +596,79 @@ class ClausInteractiveTUI:
 
         return selected
 
+    def _choose_provider(self):
+        """Which of the user's own AIs runs the work: an installed agent CLI or an API key.
+
+        Returns "claude-code", "codex", "claude", "openai", or None if cancelled.
+        Agent CLIs already on this machine come first: they need no key.
+        """
+        from clausi.core.ai_provider import LOCAL_AGENT_PROVIDERS
+
+        options = [
+            (f"{local_cls.friendly_name} on this machine (no API key, runs on your plan)", name)
+            for name, local_cls in LOCAL_AGENT_PROVIDERS.items() if local_cls.is_available()
+        ]
+        options += [
+            ("Claude with your Anthropic API key", "claude"),
+            ("OpenAI with your OpenAI API key", "openai"),
+        ]
+        choices = [questionary.Choice(title, value=value, shortcut_key=str(index))
+                   for index, (title, value) in enumerate(options, start=1)]
+        return questionary.select(
+            "Which AI should run it? Your code goes only to the one you pick.",
+            choices=choices,
+            qmark="",
+            pointer="→",
+            use_shortcuts=True,
+        ).ask()
+
+    def _choose_model(self, prompt, models):
+        """Pick a model by name from (name, note) pairs; None if cancelled."""
+        choices = [questionary.Choice(f"{name} ({note})", value=name, shortcut_key=str(i))
+                   for i, (name, note) in enumerate(models, start=1)]
+        return questionary.select(prompt, choices=choices, qmark="", pointer="→",
+                                  use_shortcuts=True).ask()
+
+    def _ensure_api_key(self, provider):
+        """Make sure an API-key provider has a key, asking once and saving it.
+
+        Agent CLIs carry their own sign-in, so they always pass. Returns False
+        if the user gives no key.
+        """
+        from clausi.utils import config as config_module
+
+        if provider == "claude":
+            label, field, url, prefix = "Anthropic", "anthropic", "https://console.anthropic.com/settings/keys", "sk-ant-"
+            existing = config_module.get_anthropic_key()
+        elif provider == "openai":
+            label, field, url, prefix = "OpenAI", "openai", "https://platform.openai.com/api-keys", "sk-"
+            existing = config_module.get_openai_key()
+        else:
+            return True
+        if existing:
+            return True
+
+        console.print(f"\n[yellow]{label} API key not found.[/yellow]")
+        console.print("[dim]Opening your browser to create one...[/dim]\n")
+        import webbrowser
+        webbrowser.open(url)
+        console.print("[cyan]1.[/cyan] Create a new API key in the browser")
+        console.print(f"[cyan]2.[/cyan] Copy the key (starts with {prefix}...)")
+        console.print("[cyan]3.[/cyan] Paste it below\n")
+
+        api_key = Prompt.ask(f"[cyan]Paste your {label} API key[/cyan]")
+        if not (api_key and api_key.strip()):
+            console.print("[yellow]No API key provided.[/yellow]")
+            return False
+        config = config_module.load_config() or {}
+        config.setdefault("api_keys", {})[field] = api_key.strip()
+        if not config_module.save_config(config):
+            console.print("[red]Failed to save API key[/red]\n")
+            return False
+        console.print(f"[green]{emoji('check')}[/green] API key saved to ~/.clausi/config.yml. "
+                      "You won't need to enter it again.\n")
+        return True
+
     def scan_wizard(self):
         """Interactive scan wizard with numbered steps."""
         console.print("\n[bold cyan]Scan Wizard[/bold cyan]\n")
@@ -613,137 +686,39 @@ class ClausInteractiveTUI:
 
         console.print(f"[green]Selected:[/green] {Path(path).resolve()}")
 
-        # Step 2: AI Provider
+        # Step 2: AI provider - always the user's own
         console.print()
-        provider_choices = [
-            questionary.Choice("Clausi AI hosted (up to 200,000 LOC, $3.00 minimum then $0.40 per 100,000 LOC)", shortcut_key="1"),
-            questionary.Choice("Claude BYOK (no size limit, $0.50 minimum then $0.10 per 100,000 LOC plus your Anthropic bill)", shortcut_key="2"),
-            questionary.Choice("OpenAI BYOK (no size limit, $0.50 minimum then $0.10 per 100,000 LOC plus your OpenAI bill)", shortcut_key="3")
-        ]
-        provider_choice = questionary.select(
-            "Select AI provider:",
-            choices=provider_choices,
-            qmark="",
-            pointer="→",
-            use_shortcuts=True
-        ).ask()
-
-        # Handle user cancellation
-        if provider_choice is None:
+        provider = self._choose_provider()
+        if provider is None:
             console.print("\n[yellow]Scan cancelled[/yellow]\n")
             return
 
-        # Default provider flags (will be updated with model selection)
-        provider_flag = ""
-
-        # Step 2b: Model selection for BYOK providers
-        if "Claude" in provider_choice:
-            console.print()
-            claude_models = [
-                questionary.Choice("claude-opus-5 (Recommended - most capable)", shortcut_key="1"),
-                questionary.Choice("claude-sonnet-5 (Cheaper, still strong)", shortcut_key="2"),
-                questionary.Choice("claude-haiku-4-5 (Fastest, cheapest)", shortcut_key="3")
-            ]
-            model_choice = questionary.select(
-                "Select Claude model:",
-                choices=claude_models,
-                qmark="",
-                pointer="→",
-                use_shortcuts=True
-            ).ask()
-
-            if model_choice is None:
+        provider_flag = f"--{provider}"
+        if provider == "claude":
+            model_name = self._choose_model("Select Claude model:", [
+                ("claude-opus-5", "Recommended - most capable"),
+                ("claude-sonnet-5", "Cheaper, still strong"),
+                ("claude-haiku-4-5", "Fastest, cheapest"),
+            ])
+            if model_name is None:
                 console.print("\n[yellow]Scan cancelled[/yellow]\n")
                 return
-
-            # Extract model name from choice
-            model_name = model_choice.split(" (")[0]
             provider_flag = f"--claude {model_name}"
-
-        elif "OpenAI" in provider_choice:
-            console.print()
-            openai_models = [
-                questionary.Choice("gpt-6.1-sol (Recommended - best balance)", shortcut_key="1"),
-                questionary.Choice("gpt-6-astra (Most capable, most expensive)", shortcut_key="2"),
-                questionary.Choice("gpt-6.1-terra (Faster, cheaper)", shortcut_key="3"),
-                questionary.Choice("gpt-6-luna (Fastest, lowest cost)", shortcut_key="4")
-            ]
-            model_choice = questionary.select(
-                "Select OpenAI model:",
-                choices=openai_models,
-                qmark="",
-                pointer="→",
-                use_shortcuts=True
-            ).ask()
-
-            if model_choice is None:
+        elif provider == "openai":
+            model_name = self._choose_model("Select OpenAI model:", [
+                ("gpt-6.1-sol", "Recommended - best balance"),
+                ("gpt-6-astra", "Most capable, most expensive"),
+                ("gpt-6.1-terra", "Faster, cheaper"),
+                ("gpt-6-luna", "Fastest, lowest cost"),
+            ])
+            if model_name is None:
                 console.print("\n[yellow]Scan cancelled[/yellow]\n")
                 return
-
-            # Extract model name from choice
-            model_name = model_choice.split(" (")[0]
             provider_flag = f"--openai {model_name}"
 
-        # Clausi AI uses default model, no flag needed
-
-        # Check if BYOK provider selected and API key is missing
-        from clausi.utils import config as config_module
-
-        if "Claude" in provider_choice:
-            api_key = config_module.get_anthropic_key()
-            if not api_key:
-                console.print("\n[yellow]Anthropic API key not found.[/yellow]")
-                console.print("[dim]Opening browser to get your API key...[/dim]\n")
-
-                # Open browser to Anthropic console
-                import webbrowser
-                webbrowser.open("https://console.anthropic.com/settings/keys")
-
-                console.print("[cyan]1.[/cyan] Create a new API key in the browser")
-                console.print("[cyan]2.[/cyan] Copy the key (starts with sk-ant-...)")
-                console.print("[cyan]3.[/cyan] Paste it below\n")
-
-                api_key = Prompt.ask("[cyan]Paste your Anthropic API key[/cyan]")
-                if api_key and api_key.strip():
-                    # Save to config
-                    config = config_module.load_config() or {}
-                    config.setdefault("api_keys", {})["anthropic"] = api_key.strip()
-                    if config_module.save_config(config):
-                        console.print(f"[green]{emoji('check')}[/green] API key saved! You won't need to enter it again.\n")
-                    else:
-                        console.print("[red]Failed to save API key[/red]\n")
-                        return
-                else:
-                    console.print("[yellow]No API key provided. Scan cancelled.[/yellow]\n")
-                    return
-
-        elif "OpenAI" in provider_choice:
-            api_key = config_module.get_openai_key()
-            if not api_key:
-                console.print("\n[yellow]OpenAI API key not found.[/yellow]")
-                console.print("[dim]Opening browser to get your API key...[/dim]\n")
-
-                # Open browser to OpenAI API keys page
-                import webbrowser
-                webbrowser.open("https://platform.openai.com/api-keys")
-
-                console.print("[cyan]1.[/cyan] Create a new API key in the browser")
-                console.print("[cyan]2.[/cyan] Copy the key (starts with sk-...)")
-                console.print("[cyan]3.[/cyan] Paste it below\n")
-
-                api_key = Prompt.ask("[cyan]Paste your OpenAI API key[/cyan]")
-                if api_key and api_key.strip():
-                    # Save to config
-                    config = config_module.load_config() or {}
-                    config.setdefault("api_keys", {})["openai"] = api_key.strip()
-                    if config_module.save_config(config):
-                        console.print(f"[green]{emoji('check')}[/green] API key saved! You won't need to enter it again.\n")
-                    else:
-                        console.print("[red]Failed to save API key[/red]\n")
-                        return
-                else:
-                    console.print("[yellow]No API key provided. Scan cancelled.[/yellow]\n")
-                    return
+        if not self._ensure_api_key(provider):
+            console.print("[yellow]Scan cancelled.[/yellow]\n")
+            return
 
         # Step 3: Regulations - now with proper checkbox selection
         console.print()
@@ -840,7 +815,7 @@ class ClausInteractiveTUI:
         console.print()
 
     def docs_wizard(self):
-        """Interactive documentation generation wizard (local, BYOK)."""
+        """Interactive documentation generation wizard (runs on the user's own AI)."""
         console.print("\n[bold cyan]Documentation Generator[/bold cyan]\n")
         console.print("[dim]Generate AI-powered documentation for your project, fully locally.[/dim]\n")
 
@@ -856,62 +831,13 @@ class ClausInteractiveTUI:
 
         console.print(f"[green]Selected:[/green] {Path(path).resolve()}")
 
-        # AI Provider
+        # AI provider - always the user's own
         console.print()
-        from clausi.utils import config as config_module
-
-        provider_choices = [
-            questionary.Choice("Claude (your Anthropic key)", shortcut_key="1"),
-            questionary.Choice("OpenAI (your OpenAI key)", shortcut_key="2"),
-        ]
-        provider_choice = questionary.select(
-            "Select AI provider:",
-            choices=provider_choices,
-            qmark="",
-            pointer="→",
-            use_shortcuts=True
-        ).ask()
-
-        if provider_choice is None:
+        provider = self._choose_provider()
+        if provider is None or not self._ensure_api_key(provider):
             console.print("\n[yellow]Cancelled[/yellow]\n")
             return
-
-        provider_flag = "--claude" if "Claude" in provider_choice else "--openai"
-
-        if "Claude" in provider_choice:
-            api_key = config_module.get_anthropic_key()
-            key_url = "https://console.anthropic.com/settings/keys"
-            key_prefix = "sk-ant-"
-            config_field = "anthropic"
-        else:
-            api_key = config_module.get_openai_key()
-            key_url = "https://platform.openai.com/api-keys"
-            key_prefix = "sk-"
-            config_field = "openai"
-
-        if not api_key:
-            console.print(f"\n[yellow]{'Anthropic' if config_field == 'anthropic' else 'OpenAI'} API key not found.[/yellow]")
-            console.print("[dim]Opening browser to get your API key...[/dim]\n")
-
-            import webbrowser
-            webbrowser.open(key_url)
-
-            console.print("[cyan]1.[/cyan] Create a new API key in the browser")
-            console.print(f"[cyan]2.[/cyan] Copy the key (starts with {key_prefix}...)")
-            console.print("[cyan]3.[/cyan] Paste it below\n")
-
-            api_key = Prompt.ask(f"[cyan]Paste your {'Anthropic' if config_field == 'anthropic' else 'OpenAI'} API key[/cyan]")
-            if api_key and api_key.strip():
-                config = config_module.load_config() or {}
-                config.setdefault("api_keys", {})[config_field] = api_key.strip()
-                if config_module.save_config(config):
-                    console.print(f"[green]{emoji('check')}[/green] API key saved!\n")
-                else:
-                    console.print("[red]Failed to save API key[/red]\n")
-                    return
-            else:
-                console.print("[yellow]No API key provided. Cancelled.[/yellow]\n")
-                return
+        provider_flag = f"--{provider}"
 
         # Build and run command
         cmd_parts = ["clausi", "docs", "generate"]

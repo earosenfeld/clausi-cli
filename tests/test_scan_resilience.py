@@ -988,3 +988,85 @@ def test_github_action_only_passes_flags_the_cli_has():
     missing = {f for f in flags if f not in help_text}
     assert not missing, missing
     assert "pip install clausi" in yaml.safe_dump(action)
+
+
+# --- interactive mode -------------------------------------------------------
+
+
+def test_interactive_provider_menu_offers_the_users_own_ai_without_prices(monkeypatch):
+    """`clausi` with no arguments once offered "Clausi AI hosted ... $3.00 minimum"."""
+    import questionary
+
+    from clausi.core.ai_provider import ClaudeCodeProvider, CodexProvider
+    from clausi.tui import interactive
+
+    seen = {}
+
+    class _Answer:
+        def __init__(self, value):
+            self.value = value
+
+        def ask(self):
+            return self.value
+
+    def fake_select(message, choices, **kwargs):
+        seen["titles"] = [c.title for c in choices]
+        seen["values"] = [c.value for c in choices]
+        return _Answer(choices[0].value)
+
+    monkeypatch.setattr(questionary, "select", fake_select)
+    monkeypatch.setattr(ClaudeCodeProvider, "is_available", classmethod(lambda cls: True))
+    monkeypatch.setattr(CodexProvider, "is_available", classmethod(lambda cls: False))
+
+    mode = interactive.ClausInteractiveTUI.__new__(interactive.ClausInteractiveTUI)
+    assert mode._choose_provider() == "claude-code"
+    assert seen["values"] == ["claude-code", "claude", "openai"]
+    text = " ".join(seen["titles"])
+    for stale in ("$", "LOC", "hosted", "Clausi AI", "BYOK"):
+        assert stale not in text, stale
+    assert mode._ensure_api_key("claude-code") is True
+
+
+def test_agent_saved_by_setup_beats_a_stray_api_key(monkeypatch):
+    """Picking Claude Code in setup must not be overridden by an env key that bills per token."""
+    from clausi import cli as cli_module
+    from clausi.core.ai_provider import ClaudeCodeProvider
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setattr(ClaudeCodeProvider, "is_available", classmethod(lambda cls: True))
+    monkeypatch.setattr(cli_module.config_module, "load_config",
+                        lambda: {"ai": {"provider": "claude-code"}})
+    assert cli_module._resolve_provider_and_model(None, None) == ("claude-code", "")
+
+    # The old default config wrote provider "claude": that keeps meaning the key.
+    monkeypatch.setattr(cli_module.config_module, "load_config", lambda: {"ai": {"provider": "claude"}})
+    assert cli_module._resolve_provider_and_model(None, None)[0] == "claude"
+
+    # A saved agent that is no longer installed falls through to the key.
+    monkeypatch.setattr(ClaudeCodeProvider, "is_available", classmethod(lambda cls: False))
+    monkeypatch.setattr(cli_module.config_module, "load_config",
+                        lambda: {"ai": {"provider": "claude-code"}})
+    assert cli_module._resolve_provider_and_model(None, None)[0] == "claude"
+
+
+def test_setup_with_a_local_agent_asks_for_no_key(tmp_path, monkeypatch):
+    import yaml
+    from click.testing import CliRunner
+
+    from clausi import cli as cli_module
+    from clausi.core.ai_provider import ClaudeCodeProvider, CodexProvider
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(ClaudeCodeProvider, "is_available", classmethod(lambda cls: True))
+    monkeypatch.setattr(CodexProvider, "is_available", classmethod(lambda cls: False))
+
+    result = CliRunner().invoke(cli_module.cli, ["setup"], input="\n\n\n")
+
+    assert result.exit_code == 0, result.output
+    assert "API key" not in result.output.split("Which AI")[1]
+    assert "Found Claude Code" in result.output
+    assert "--claude-code" in result.output
+    config = yaml.safe_load((tmp_path / ".clausi" / "config.yml").read_text())
+    assert config["ai"]["provider"] == "claude-code"
+    assert not (config.get("api_keys") or {}).get("anthropic")
