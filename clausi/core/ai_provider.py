@@ -75,11 +75,21 @@ Rules:
 - insufficient_context: this file alone does not show enough to decide
 - Confidence score: 0.0 (uncertain) to 1.0 (certain)
 - finding_certainty: High (>=0.8), Medium (0.5-0.8), Low (<0.5)
-- Severity: critical (blocking issue), high (legal risk), medium (best practice), low (minor)
+- Severity - pick by what the code does, using the first line that fits:
+  - critical: the code does what the clause forbids, or makes a mandatory safeguard
+    impossible, on a path that decides about or handles data of people (e.g. a final
+    automated decision with no way for a human to override it)
+  - high: a safeguard the clause requires is absent from such a path (e.g. decisions
+    not logged, no consent check, no explanation shown)
+  - medium: the safeguard exists but is incomplete, weak, or can be bypassed
+  - low: a documentation, naming, or hygiene gap that leaves no requirement unmet by itself
 - remediation_complexity: High (architecture change), Medium (moderate refactor), Low (simple code change)
 - responsible_party: Most appropriate team to fix (Engineering, Security, Data, Legal, Product)
-- impact_score: 1 (negligible) to 5 (severe), based on the consequence in this scan scope
-- likelihood_score: 1 (rare) to 5 (almost certain), based only on evidence in the supplied code; omit or null when evidence is insufficient
+- impact_score: 5 harm to people's rights or safety, or a regulator-reportable failure;
+  4 a missing required safeguard; 3 a weakened safeguard; 2 a documentation gap; 1 negligible
+- likelihood_score: 5 the path runs on every normal use; 4 on most uses; 3 under specific
+  conditions; 2 only in unusual cases; 1 theoretical. Based only on evidence in the supplied
+  code; omit or null when evidence is insufficient
 - risk_rationale: Explain the evidence behind impact and likelihood without overstating certainty
 - verification_criteria: Define observable, testable closure evidence
 - auto_fixable: true only if fix is simple and safe
