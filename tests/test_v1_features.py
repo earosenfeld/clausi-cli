@@ -159,7 +159,7 @@ class TestClauseScoping:
              patch("clausi.utils.config.get_anthropic_key", return_value="sk-ant-test-key"):
             result = runner.invoke(cli, [
                 "scan", str(test_dir), "-r", "EU-AIA",
-                "--include", "EUAIA-3.1", "--include", "EUAIA-7.2", "--skip-confirmation",
+                "--include", "Article-9", "--include", "Article-14", "--skip-confirmation",
             ])
 
         assert result.exit_code == 0, result.output

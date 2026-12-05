@@ -355,7 +355,11 @@ def _setup_clause_scoping(select_clauses: bool, include_clauses: Optional[tuple]
             except (ValueError, IndexError):
                 target_reg = regulations[0]
 
-        clauses_include, clauses_exclude = clause_selector.select_clauses_interactive(target_reg)
+        chosen_include, chosen_exclude = clause_selector.select_clauses_interactive(target_reg)
+        # The choice was made against one regulation's clause list; the others
+        # are scanned in full rather than filtered by IDs they do not have.
+        clauses_include = {target_reg: chosen_include} if chosen_include else None
+        clauses_exclude = {target_reg: chosen_exclude} if chosen_exclude else None
 
     elif include_clauses:
         clauses_include = list(include_clauses)
@@ -364,31 +368,63 @@ def _setup_clause_scoping(select_clauses: bool, include_clauses: Optional[tuple]
         clauses_exclude = list(exclude_clauses)
 
     elif preset:
-        target_reg = regulations[0]
-        clauses_include = clause_selector.get_preset_clauses(target_reg, preset)
-        if not clauses_include:
-            console.print(f"[yellow]Warning: Preset '{preset}' not found for {target_reg}. Scanning all clauses.[/yellow]")
-            available = clause_selector.list_available_presets(target_reg)
-            if available:
-                console.print(f"[cyan]Available presets:[/cyan] {', '.join(available)}")
-        else:
-            # A preset narrows the clause list, and a violation of an excluded
-            # clause is then reported against whichever included clause fits
-            # best - or not at all. Measured on a real repository, 66% of the
-            # findings from a full scan landed on clauses a preset could not
-            # express. That is fine for a fast triage pass and wrong as the
-            # basis for a compliance claim, so say so every time.
-            console.print(
-                f"[yellow]Note: --preset {preset} scans "
-                f"{len(clauses_include)} of the regulation's clauses. Clauses "
-                "outside the preset are not assessed - this is a triage pass, "
-                "not a full audit, and the report will say so.[/yellow]"
-            )
+        # Each regulation has its own preset list. Applying the first one's IDs
+        # to all of them scanned zero clauses of every other regulation.
+        clauses_include = {}
+        for reg in regulations:
+            ids = clause_selector.get_preset_clauses(reg, preset)
+            if not ids:
+                available = clause_selector.list_available_presets(reg)
+                console.print(f"[red]Error: no preset '{preset}' for {reg}.[/red]")
+                if available:
+                    console.print(f"[cyan]Presets for {reg}:[/cyan] {', '.join(available)}")
+                raise SystemExit(2)
+            clauses_include[reg] = ids
+        # A preset narrows the clause list, and a violation of an excluded
+        # clause is then reported against whichever included clause fits
+        # best - or not at all. Measured on a real repository, 66% of the
+        # findings from a full scan landed on clauses a preset could not
+        # express. That is fine for a fast triage pass and wrong as the
+        # basis for a compliance claim, so say so every time.
+        sizes = ", ".join(f"{len(ids)} of {reg}" for reg, ids in clauses_include.items())
+        console.print(
+            f"[yellow]Note: --preset {preset} scans {sizes} clauses. Clauses "
+            "outside the preset are not assessed - this is a triage pass, "
+            "not a full audit, and the report will say so.[/yellow]"
+        )
+        return clauses_include, clauses_exclude
 
     if clauses_include or clauses_exclude:
-        clause_selector.display_clause_scope_summary(clauses_include, clauses_exclude)
+        flat = lambda scope: sorted({i for ids in scope.values() for i in ids}) if isinstance(scope, dict) else scope  # noqa: E731
+        clause_selector.display_clause_scope_summary(flat(clauses_include), flat(clauses_exclude))
 
     return clauses_include, clauses_exclude
+
+
+def _scope_for(scope, reg_code: str):
+    """The include/exclude list for one regulation: scoping is either one list
+    for every regulation (--include/--exclude) or a per-regulation map."""
+    if isinstance(scope, dict):
+        return scope.get(reg_code)
+    return scope
+
+
+def _check_include_ids(clauses_include, regulation_data: Dict[str, Any]) -> None:
+    """--include names clause IDs; each regulation must have at least one of
+    them, or it would quietly be scanned with no clauses at all."""
+    if not clauses_include or isinstance(clauses_include, dict):
+        return
+    known = set()
+    for reg_code, data in regulation_data.items():
+        ids = {c.get("id") for c in data.get("clauses", [])}
+        known |= ids
+        if not ids & set(clauses_include):
+            console.print(f"[red]Error: none of the --include clauses exist in {reg_code}.[/red] "
+                          f"Its clause IDs: {', '.join(sorted(i for i in ids if i))}", highlight=False)
+            raise SystemExit(2)
+    unknown = [i for i in clauses_include if i not in known]
+    if unknown:
+        console.print(f"[yellow]Ignoring unknown clause IDs: {', '.join(unknown)}[/yellow]", highlight=False)
 
 
 def _validate_regulations(regulations: List[str], path: str) -> None:
@@ -913,6 +949,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             console.print(f"[red]Error: Unknown regulation '{reg_code}'[/red]")
             sys.exit(1)
         regulation_data[reg_code] = data
+    _check_include_ids(clauses_include, regulation_data)
 
     # Resolved before the estimate: the quote must be based on the same
     # truncation limit the scan will apply.
@@ -934,7 +971,8 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             files,
             reg_data["name"],
             compliance_analyzer.select_clauses(
-                reg_data["clauses"], clauses_include, clauses_exclude
+                reg_data["clauses"], _scope_for(clauses_include, reg_code),
+                _scope_for(clauses_exclude, reg_code),
             ),
             ai_provider,
             max_file_chars,
@@ -1035,8 +1073,8 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                     clauses=reg_data["clauses"],
                     provider=ai_provider,
                     cache=cache,
-                    clauses_include=clauses_include,
-                    clauses_exclude=clauses_exclude,
+                    clauses_include=_scope_for(clauses_include, reg_code),
+                    clauses_exclude=_scope_for(clauses_exclude, reg_code),
                     min_severity=min_severity,
                     budget=budget,
                     max_file_chars=max_file_chars,
@@ -1080,8 +1118,8 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                 "cost": result["token_usage"]["cost"],
                 "files_scanned": len(files),
                 **scope_meta,
-                "clauses_include": clauses_include,
-                "clauses_exclude": clauses_exclude,
+                "clauses_include": _scope_for(clauses_include, reg_code),
+                "clauses_exclude": _scope_for(clauses_exclude, reg_code),
                 "scan_command": _reproduction_command(),
                 "change_summary": lifecycle["change_summary"],
                 "resolved_ids": lifecycle["resolved_ids"],

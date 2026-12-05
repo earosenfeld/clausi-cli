@@ -1217,3 +1217,50 @@ def test_interactive_runs_commands_with_this_python(monkeypatch):
     assert interactive.run_clausi(["scan", "C:/my dir/a&b", "-r", "EU-AIA"]) == 2
     assert calls == [[sys.executable, "-m", "clausi", "scan", "C:/my dir/a&b", "-r", "EU-AIA"]]
     assert interactive.show_command(["scan", "my dir"]) == "clausi scan 'my dir'"
+
+
+# --- clause scoping across regulations -------------------------------------
+
+
+def _scoped_run(tmp_path, monkeypatch, args, input=None):
+    from click.testing import CliRunner
+
+    cli_module, project = _fake_local_scan(tmp_path, monkeypatch, [])
+    seen = {}
+    real = cli_module.compliance_analyzer.run_scan
+
+    def spy(**kwargs):
+        seen[kwargs["regulation"]] = kwargs.get("clauses_include")
+        return real(**kwargs)
+
+    monkeypatch.setattr(cli_module.compliance_analyzer, "run_scan", spy)
+    result = CliRunner().invoke(cli_module.cli, ["scan", str(project), "--claude-code", "--no-cache", *args],
+                                input=input)
+    return result, seen
+
+
+def test_preset_uses_each_regulations_own_clauses(tmp_path, monkeypatch):
+    """The first regulation's preset IDs were applied to every regulation, so
+    GDPR was scanned against EU AI Act article numbers - zero clauses."""
+    from clausi.core import clause_selector
+
+    result, seen = _scoped_run(tmp_path, monkeypatch,
+                               ["-r", "EU-AIA", "-r", "GDPR", "--preset", "critical-only"])
+    assert result.exit_code == 0, result.output
+    assert seen["EU AI Act"] == clause_selector.get_preset_clauses("EU-AIA", "critical-only")
+    assert seen["GDPR"] == clause_selector.get_preset_clauses("GDPR", "critical-only")
+
+
+def test_unknown_preset_stops_instead_of_scanning_everything(tmp_path, monkeypatch):
+    result, seen = _scoped_run(tmp_path, monkeypatch, ["-r", "EU-AIA", "--preset", "critcal-only"])
+    assert result.exit_code == 2
+    assert "critical-only" in result.output  # lists the real ones
+    assert seen == {}
+
+
+def test_include_ids_missing_from_a_regulation_stop_the_scan(tmp_path, monkeypatch):
+    result, seen = _scoped_run(tmp_path, monkeypatch,
+                               ["-r", "EU-AIA", "-r", "GDPR", "--include", "Article-14"])
+    assert result.exit_code == 2
+    assert "GDPR" in result.output
+    assert seen == {}
