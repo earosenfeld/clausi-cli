@@ -338,7 +338,7 @@ class ClausInteractiveTUI:
         Returns the selected path or None if cancelled.
         """
         choices = [
-            questionary.Choice("Current directory (.)", shortcut_key="1"),
+            questionary.Choice(f"This folder ({Path.cwd().name or Path.cwd()})", value=".", shortcut_key="1"),
             questionary.Choice("Open file explorer...", shortcut_key="2"),
             questionary.Choice("Browse in terminal...", shortcut_key="3"),
             questionary.Choice("Type path manually", shortcut_key="4")
@@ -356,7 +356,7 @@ class ClausInteractiveTUI:
         if choice is None:
             return None
 
-        if choice == "Current directory (.)":
+        if choice == ".":
             return "."
         elif choice == "Open file explorer...":
             # Try native file dialog first
