@@ -170,6 +170,49 @@ def _apply_register_edits(
     return merged
 
 
+def _first_line(location: Any) -> Optional[int]:
+    match = re.search(r"(\d+)", str(location or ""))
+    return int(match.group(1)) if match else None
+
+
+def _assign_ids(findings: List[Dict[str, Any]], regulation: str,
+                previous_findings: Dict[str, Any]) -> List[str]:
+    """Each finding's ID, carrying a prior ID over when only its lines moved.
+
+    The stable ID includes the cited line range, so adding a line above a
+    finding - or the model citing 10-18 instead of 10-17 on a rerun - made it
+    a new finding: its prior self showed as "no longer detected", and the
+    owner, status and ticket the customer had entered stayed behind on the
+    old ID. A finding whose exact ID is new now takes over an unmatched prior
+    finding on the same clause and file, the nearest by line.
+    """
+    exact = [stable_finding_id(f, regulation) for f in findings]
+    taken = {i for i in exact if i in previous_findings}
+    unmatched: Dict[Any, List[Any]] = {}
+    for prior_id, prior in previous_findings.items():
+        if prior_id in taken or not isinstance(prior, dict):
+            continue
+        key = (_normalize(prior.get("clause_id")), _path_key(prior.get("file_path")))
+        unmatched.setdefault(key, []).append((prior_id, _first_line(prior.get("location"))))
+
+    ids = []
+    for finding, finding_id in zip(findings, exact):
+        if finding_id in previous_findings or finding_id in ids:
+            ids.append(finding_id)
+            continue
+        key = (_normalize(finding.get("clause_id")), _path_key(finding.get("file_path")))
+        candidates = unmatched.get(key) or []
+        if not candidates:
+            ids.append(finding_id)
+            continue
+        line = _first_line(finding.get("location"))
+        best = min(candidates, key=lambda c: abs((c[1] or 0) - (line or 0))
+                   if c[1] is not None and line is not None else 0)
+        candidates.remove(best)
+        ids.append(best[0])
+    return ids
+
+
 def prepare_findings(
     findings: List[Dict[str, Any]],
     regulation: str,
@@ -196,10 +239,13 @@ def prepare_findings(
     current_ids = set()
     changes = {"new": 0, "unchanged": 0, "changed": 0, "reopened": 0, "resolved": 0}
 
+    real_findings = [f for f in findings if f.get("clause_id") != "TOKEN-USAGE"]
+    assigned = dict(zip(map(id, real_findings), _assign_ids(real_findings, regulation, previous_findings)))
+
     for finding in findings:
         if finding.get("clause_id") == "TOKEN-USAGE":
             continue
-        finding_id = stable_finding_id(finding, regulation)
+        finding_id = assigned[id(finding)]
         current_ids.add(finding_id)
         prior_snapshot = previous_findings.get(finding_id, {})
         entry = store["findings"].get(finding_id, {})
@@ -277,6 +323,7 @@ def prepare_findings(
             "severity": finding.get("severity"),
             "clause_id": finding.get("clause_id"),
             "file_path": finding.get("file_path"),
+            "location": finding.get("location"),
             "status": workflow_status,
         }
 
