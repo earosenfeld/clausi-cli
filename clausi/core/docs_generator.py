@@ -39,11 +39,8 @@ DEFAULT_EXCLUDES = [
 ]
 
 # File extensions to include for analysis
-CODE_EXTENSIONS = {
-    ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".rs",
-    ".cpp", ".c", ".h", ".hpp", ".cs", ".rb", ".php", ".swift",
-    ".kt", ".scala", ".vue", ".svelte"
-}
+# The same source types a scan reads, so docs and scans describe the same code.
+from clausi.core.scanner import SUPPORTED_EXTENSIONS as CODE_EXTENSIONS  # noqa: E402
 
 CONFIG_EXTENSIONS = {
     ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg"
