@@ -156,6 +156,10 @@ def analysis_fingerprint(clauses: List[Dict[str, Any]]) -> str:
     payload = {
         "prompt": PROMPT_TEMPLATE,
         "layout": "static+file",
+        # Cached results are stored after merging; entries written while the
+        # merge collapsed same-clause findings (before 2026-12-04) must not be
+        # served again.
+        "merge": "clause+lines",
         "clauses": sorted(
             f"{c.get('id', '')}|{clause_display_text(c)}" for c in (clauses or [])
         ),

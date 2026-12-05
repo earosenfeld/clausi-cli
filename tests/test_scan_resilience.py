@@ -1416,3 +1416,25 @@ def test_local_agent_passes_run_side_by_side_but_api_passes_do_not(monkeypatch):
     api = _PricedProvider(findings=[{"clause_id": "X-1", "severity": "high"}])
     run_scan(files=FILES, regulation="Reg", clauses=CLAUSES, provider=api, cache=_NullCache(), passes=3)
     assert len(api.calls) == 3  # serial path still makes every pass
+
+
+def test_two_gaps_under_one_clause_in_one_file_are_both_kept():
+    """Merging by clause alone kept one of them, even on a single pass."""
+    one_pass = [[{"clause_id": "Article-12", "location": "lines 5-9"},
+                 {"clause_id": "Article-12", "location": "lines 80-90"}]]
+    assert len(compliance_analyzer.merge_passes(one_pass)) == 2
+
+
+def test_passes_match_a_finding_by_clause_and_nearby_lines():
+    passes = [
+        [{"clause_id": "A", "location": "lines 10-15", "confidence": 0.5},
+         {"clause_id": "A", "location": "lines 80-90"}],
+        [{"clause_id": "A", "location": "lines 12-16", "confidence": 0.9}],
+        [{"clause_id": "A", "location": "lines 11-15"}, {"clause_id": "B", "location": "N/A"}],
+    ]
+    merged = compliance_analyzer.merge_passes(passes)
+    by_line = {f["location"]: f for f in merged}
+    assert set(by_line) == {"lines 12-16", "lines 80-90", "N/A"}
+    assert by_line["lines 12-16"]["detection_count"] == 3    # most confident rendering kept
+    assert by_line["lines 80-90"]["detection_count"] == 1
+    assert by_line["N/A"]["detection_count"] == 1

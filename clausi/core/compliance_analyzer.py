@@ -2,6 +2,7 @@
 with on-disk caching, and post-processes findings for report generation.
 """
 
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
@@ -442,6 +443,27 @@ def analyze_file(provider: AIProvider, cache: LocalCache, regulation: str,
         return findings, usage, not_assessed
 
 
+def _line_span(finding: Dict[str, Any]):
+    """(start, end) lines a finding cites, or None when it names no lines."""
+    match = re.search(r"(\d+)(?:\s*-\s*(\d+))?", str(finding.get("location") or ""))
+    if not match:
+        return None
+    start = int(match.group(1))
+    return start, max(start, int(match.group(2) or start))
+
+
+# Two passes' findings on one clause are the same finding when their cited
+# lines overlap or sit within this many lines of each other.
+SAME_FINDING_LINES = 10
+
+
+def _same_finding(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    span_a, span_b = _line_span(a), _line_span(b)
+    if span_a is None or span_b is None:
+        return True  # nothing to tell them apart by; one clause, one finding
+    return span_a[0] <= span_b[1] + SAME_FINDING_LINES and span_b[0] <= span_a[1] + SAME_FINDING_LINES
+
+
 def merge_passes(pass_findings: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """Merge repeated analyses of one file into findings with a detection rate.
 
@@ -449,30 +471,43 @@ def merge_passes(pass_findings: List[List[Dict[str, Any]]]) -> List[Dict[str, An
     of findings was stable (3 in 9 runs, 0 in one) but which clauses were
     flagged was not - Article-12 in 90% of runs, Article-13 70%, Article-14
     60%, Article-9 50%. A single pass is therefore a sample, not a
-    measurement, and reporting it as a measurement is the problem. Merging by
-    clause keeps every clause any pass flagged and records how often it was
-    seen, so a reader can tell a consistent finding from a coin flip.
+    measurement. Each finding records how many passes saw it, so a reader can
+    tell a consistent finding from a coin flip.
+
+    Findings are matched across passes by clause AND cited lines. Until
+    2026-12-04 they were matched by clause alone - even within one pass - so a
+    file with two separate gaps under one clause (no logging at line 5, logs
+    deleted at line 80) reported only one of them.
     """
     total = len(pass_findings)
-    best: Dict[str, Dict[str, Any]] = {}
-    seen: Dict[str, int] = {}
+    clusters: List[Dict[str, Any]] = []  # {"best": finding, "members": [...], "passes": set()}
 
-    for findings in pass_findings:
-        for clause in {f.get("clause_id", "") for f in findings}:
-            seen[clause] = seen.get(clause, 0) + 1
+    for pass_index, findings in enumerate(pass_findings):
         for finding in findings:
             clause = finding.get("clause_id", "")
-            current = best.get(clause)
-            # Keep the most confident rendering of each clause; the others say
-            # the same thing less well.
-            if current is None or _confidence(finding) > _confidence(current):
-                best[clause] = finding
+            home = None
+            for cluster in clusters:
+                if cluster["clause"] != clause or pass_index in cluster["passes"]:
+                    continue
+                if any(_same_finding(finding, member) for member in cluster["members"]):
+                    home = cluster
+                    break
+            if home is None:
+                home = {"clause": clause, "best": finding, "members": [], "passes": set()}
+                clusters.append(home)
+            home["members"].append(finding)
+            home["passes"].add(pass_index)
+            # Keep the most confident rendering; the others say the same thing less well.
+            if _confidence(finding) > _confidence(home["best"]):
+                home["best"] = finding
 
     merged = []
-    for clause, finding in best.items():
+    for cluster in clusters:
+        finding = cluster["best"]
+        count = len(cluster["passes"])
         finding["detection_passes"] = total
-        finding["detection_count"] = seen.get(clause, 0)
-        finding["detection_rate"] = round(seen.get(clause, 0) / total, 2) if total else 0.0
+        finding["detection_count"] = count
+        finding["detection_rate"] = round(count / total, 2) if total else 0.0
         merged.append(finding)
     return merged
 
