@@ -1070,3 +1070,41 @@ def test_setup_with_a_local_agent_asks_for_no_key(tmp_path, monkeypatch):
     config = yaml.safe_load((tmp_path / ".clausi" / "config.yml").read_text())
     assert config["ai"]["provider"] == "claude-code"
     assert not (config.get("api_keys") or {}).get("anthropic")
+
+
+def test_config_set_accepts_the_local_agent_routes(tmp_path, monkeypatch):
+    import yaml
+    from click.testing import CliRunner
+
+    from clausi import cli as cli_module
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    result = CliRunner().invoke(cli_module.cli, ["config", "set", "--ai-provider", "codex"])
+    assert result.exit_code == 0, result.output
+    config = yaml.safe_load((tmp_path / ".clausi" / "config.yml").read_text())
+    assert config["ai"]["provider"] == "codex"
+
+
+@pytest.mark.parametrize("saved", ["codex", "claude-code", "something-old"])
+def test_config_screen_mounts_with_any_saved_provider(monkeypatch, saved):
+    import asyncio
+
+    from textual.app import App
+
+    from clausi.tui.screens import config as screen_module
+
+    monkeypatch.setattr(screen_module, "load_config", lambda: {"ai": {"provider": saved}})
+
+    class _Host(App):
+        def on_mount(self):
+            self.push_screen(screen_module.ConfigScreen())
+
+    async def run():
+        async with _Host().run_test() as pilot:
+            await pilot.pause()
+            select = pilot.app.screen.query_one("#ai-provider")
+            return select.value
+
+    value = asyncio.run(run())
+    assert value == (saved if saved in ("codex", "claude-code") else "claude")

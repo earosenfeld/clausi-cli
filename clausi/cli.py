@@ -611,7 +611,7 @@ def config():
 @config.command("set")
 @click.option("--openai-key", help="Set your OpenAI API key")
 @click.option("--anthropic-key", help="Set your Anthropic API key")
-@click.option("--ai-provider", type=click.Choice(["claude", "openai"]), help="Set default AI provider")
+@click.option("--ai-provider", type=click.Choice(["claude-code", "codex", "claude", "openai"]), help="Default AI: your local claude-code or codex (no key), or claude/openai with your API key")
 @click.option("--ai-model", help="Set default AI model")
 @click.option("--company-name", help="Set your company name for reports")
 @click.option("--company-logo", type=click.Path(exists=True), help="Set your company logo for reports")

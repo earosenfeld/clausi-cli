@@ -136,9 +136,17 @@ class ConfigScreen(Screen):
 
             with Horizontal(classes="config-row"):
                 yield Label("Default Provider:", classes="config-label")
-                provider = self.config.get("ai", {}).get("provider", "claude")
+                providers = [
+                    ("Claude Code on this machine (no key)", "claude-code"),
+                    ("Codex on this machine (no key)", "codex"),
+                    ("Claude (your Anthropic key)", "claude"),
+                    ("OpenAI (your OpenAI key)", "openai"),
+                ]
+                provider = (self.config.get("ai") or {}).get("provider", "claude")
+                if provider not in {value for _, value in providers}:
+                    provider = "claude"  # Select raises on a value it does not list
                 yield Select(
-                    [("Claude (Anthropic)", "claude"), ("OpenAI", "openai")],
+                    providers,
                     value=provider,
                     id="ai-provider",
                     classes="config-input"
