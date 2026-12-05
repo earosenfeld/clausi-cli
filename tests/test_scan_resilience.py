@@ -931,3 +931,60 @@ def test_risk_themes_use_clause_titles_and_keep_dotted_ids_apart():
 
     assert [t["name"] for t in themes] == ["Administrative Safeguards", "Security-Rule-164.316"]
     assert themes[0]["count"] == 2
+
+
+# --- CI gate ----------------------------------------------------------------
+
+
+def _fake_local_scan(tmp_path, monkeypatch, findings):
+    import clausi.cli as cli_module
+    from clausi.core.ai_provider import ClaudeCodeProvider
+
+    class _Fake(ClaudeCodeProvider):
+        def analyze_code(self, regulation, clauses, file_path, code):
+            return {"findings": [dict(f) for f in findings], "prompt_tokens": 10, "completion_tokens": 5}
+
+    monkeypatch.setattr(ClaudeCodeProvider, "is_available", classmethod(lambda cls: True))
+    monkeypatch.setattr(cli_module, "get_ai_provider",
+                        lambda provider, api_key, model: _Fake(model=model))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("print('hello')\n", encoding="utf-8")
+    return cli_module, project
+
+
+@pytest.mark.parametrize("threshold,exit_code", [("critical", 0), ("high", 1), ("low", 1)])
+def test_fail_on_exits_1_only_at_or_above_the_threshold(tmp_path, monkeypatch, threshold, exit_code):
+    from click.testing import CliRunner
+
+    cli_module, project = _fake_local_scan(
+        tmp_path, monkeypatch, [{"clause_id": "Article-14", "severity": "high"}])
+    result = CliRunner().invoke(cli_module.cli, [
+        "scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache", "--fail-on", threshold])
+
+    assert result.exit_code == exit_code, result.output
+    assert (project / "clausi" / "reports" / "findings.md").exists(), "reports are written either way"
+    if exit_code:
+        assert "--fail-on" in result.output
+
+
+def test_github_action_only_passes_flags_the_cli_has():
+    """The old action passed --mode/--format/--template, which no longer exist."""
+    import re
+
+    import yaml
+    from click.testing import CliRunner
+
+    from clausi.cli import cli
+
+    action = yaml.safe_load((Path(__file__).parent.parent / "action.yml").read_text(encoding="utf-8"))
+    script = next(step["run"] for step in action["runs"]["steps"] if step.get("id") == "scan")
+    flags = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]+)", script)) - {"--$PROVIDER"}
+    help_text = CliRunner().invoke(cli, ["scan", "--help"]).output
+    missing = {f for f in flags if f not in help_text}
+    assert not missing, missing
+    assert "pip install clausi" in yaml.safe_dump(action)

@@ -503,6 +503,7 @@ clausi --help       Show help
 | `--max-cost FLOAT` | Hard spend ceiling. Refuses to start if the estimate exceeds it, and stops mid-scan if real usage reaches it (exits 2) |
 | `--passes N` | Analyze each file N times (1-5) and report how often each finding recurs. One pass is a sample: model output varies run to run. A single pass already in the local cache counts as the first of N, so `--passes 3` after a default scan pays for two more |
 | `--min-severity LEVEL` | Only report findings at or above this severity |
+| `--fail-on LEVEL` | Exit 1 when any finding is at or above this severity (`low`, `medium`, `high`, `critical`). Reports are still written. For CI gates |
 | `--show-details` | Show per-file token and cost estimates |
 | `--select-clauses` | Pick clauses interactively before scanning |
 | `--ignore PATTERN` | Ignore files/dirs (can repeat) |
@@ -513,35 +514,44 @@ clausi --help       Show help
 
 ## GitHub Actions
 
-Automate compliance checks in your CI/CD pipeline:
+Run Clausi in CI with the bundled action. It installs `clausi` from PyPI, scans
+with your own API key (from a repository secret), and uploads the reports as a
+workflow artifact. Your code goes to the AI provider you choose; Clausi has no
+server in the path.
 
 ```yaml
-name: Compliance Check
+name: Compliance scan
 
 on:
   pull_request:
-    branches: [main]
 
 jobs:
-  scan:
+  clausi:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Clausi
-        run: pip install clausi
-
-      - name: Run Compliance Scan
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          clausi scan . -r EU-AIA --claude --skip-confirmation
-
-      - name: Upload Report
-        uses: actions/upload-artifact@v4
+      - uses: earosenfeld/clausi-cli@master
         with:
-          name: compliance-report
-          path: clausi/reports/
+          regulations: EU-AIA,GDPR
+          provider: claude                      # or openai, with openai-api-key
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          max-cost: '2.00'                      # hard spend ceiling per run
+          fail-on: high                         # fail the job on high or critical findings
+```
+
+Inputs: `path`, `regulations`, `provider`, `model`, `anthropic-api-key`,
+`openai-api-key`, `max-cost`, `min-severity`, `fail-on`, `passes`, `ignore`,
+`version` (pin a clausi release) and `artifact-name`. The step fails with exit 2
+if the scan could not run or hit `max-cost`, and with exit 1 when `fail-on`
+trips. Findings are an automated first pass for a person to review, so start
+without `fail-on` and add it once the results suit your codebase.
+
+Or call the CLI directly in any CI:
+
+```bash
+pip install clausi
+clausi scan . -r EU-AIA --claude --skip-confirmation --max-cost 2.00 --fail-on high
 ```
 
 ---

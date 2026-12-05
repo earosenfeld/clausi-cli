@@ -139,6 +139,17 @@ def _local_agent_name(provider: str) -> Optional[str]:
     return local_cls.friendly_name if local_cls else None
 
 
+def _findings_at_or_above(findings: List[Dict[str, Any]], threshold: str) -> int:
+    """How many real findings meet a --fail-on severity threshold."""
+    order = compliance_analyzer.SEVERITY_ORDER
+    floor = order.index(threshold)
+    return sum(
+        1 for f in findings
+        if f.get("clause_id") != "TOKEN-USAGE"
+        and order.index(compliance_analyzer.normalize_severity(f.get("severity"))) >= floor
+    )
+
+
 def _warn_if_model_unpriced(provider: str, model: str) -> None:
     """Say so when we have no published rate for the chosen model.
 
@@ -385,6 +396,12 @@ def _validate_regulations(regulations: List[str], path: str) -> None:
         "<project>/.clausi/regulations/.[/dim]"
     )
     sys.exit(2)
+
+
+def _money(amount: float) -> str:
+    """Dollars to cents, or to the hundredth of a cent below one cent: "$0.00" for a
+    nonzero ceiling reads as a bug."""
+    return f"${amount:.2f}" if amount == 0 or amount >= 0.01 else f"${amount:.4f}"
 
 
 def _plural(count: int, noun: str = "file") -> str:
@@ -792,6 +809,8 @@ def list_models():
                    "in the local cache is reused, so raising N only pays for the "
                    "extra passes.")
 @click.option("--min-severity", type=click.Choice(["info", "low", "medium", "high", "critical"]), default="info", help="Minimum severity to report")
+@click.option("--fail-on", type=click.Choice(["low", "medium", "high", "critical"]), default=None,
+              help="Exit 1 when any finding is at or above this severity (for CI gates)")
 @click.option("--ignore", multiple=True, help="Ignore files/directories (can be given multiple times)")
 @click.option("--open-findings/--no-open-findings", default=None,
               help="Open findings.md in your editor after the scan (default: off)")
@@ -802,7 +821,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
           openai_model: Optional[str], claude_code: bool, codex: bool,
           select_clauses: bool, include_clauses: Optional[List[str]],
           exclude_clauses: Optional[List[str]], preset: Optional[str], verbose: bool,
-          skip_confirmation: bool, max_cost: Optional[float], show_details: bool, passes: int, min_severity: str, ignore: Optional[List[str]],
+          skip_confirmation: bool, max_cost: Optional[float], show_details: bool, passes: int, min_severity: str, fail_on: Optional[str], ignore: Optional[List[str]],
           open_findings: bool, show_markdown: bool, show_cache_stats: Optional[bool], no_cache: bool):
     """Run a compliance audit on your codebase. Fully local."""
     provider, model = _resolve_provider_and_model(claude_model, openai_model, claude_code, codex)
@@ -929,7 +948,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                 )
 
     if max_cost is not None and est_cost > max_cost:
-        console.print(f"\n[red]Error: Estimated cost (${est_cost:.2f}) exceeds maximum cost (${max_cost:.2f})[/red]")
+        console.print(f"\n[red]Error: Estimated cost ({_money(est_cost)}) exceeds maximum cost ({_money(max_cost)})[/red]")
         sys.exit(1)
 
     # The estimate is a guess; the ceiling has to hold against real usage too.
@@ -1176,7 +1195,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         # a partial scan that looks complete is the dangerous outcome.
         console.print(
             f"\n[yellow]{emoji('warning')} Stopped early to stay under "
-            f"--max-cost ${max_cost:.2f} (spent ${budget.spent:.4f}). Some files "
+            f"--max-cost {_money(max_cost)} (spent ${budget.spent:.4f}). Some files "
             f"were not analyzed - see the skipped files above. This is NOT a "
             f"complete scan.[/yellow]"
         )
@@ -1239,6 +1258,14 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         auto_open = open_findings
     if auto_open and findings_md.exists():
         open_in_editor(findings_md)
+
+    if fail_on:
+        gate = _findings_at_or_above(all_findings, fail_on)
+        if gate:
+            console.print(
+                f"\n[red]{_plural(gate, 'finding')} at or above '{fail_on}' "
+                f"(--fail-on {fail_on}). Exiting 1.[/red]", highlight=False)
+            raise SystemExit(1)
 
 
 @cli.command()

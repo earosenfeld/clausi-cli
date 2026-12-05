@@ -1,85 +1,136 @@
 name: 'Clausi Compliance Scan'
-description: 'Scan your code for AI compliance issues against EU AI Act, GDPR, and other regulations'
+description: 'Scan a codebase against the EU AI Act, GDPR, HIPAA, ISO/IEC 42001 or SOC 2 with your own AI API key'
+author: 'Eric Rosenfeld'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+# Runs the free `clausi` CLI from PyPI inside your workflow. The code is sent
+# only to the AI provider you choose (Anthropic or OpenAI), under your own key;
+# Clausi has no server in the path. Reports are uploaded as a workflow artifact.
 
 inputs:
   path:
-    description: 'Path to scan (default: repository root)'
+    description: 'Directory to scan, relative to the repository root'
     required: false
     default: '.'
-  mode:
-    description: 'Scan mode (ai or full)'
-    required: false
-    default: 'ai'
-  min-severity:
-    description: 'Minimum severity to report (info, warning, high, critical)'
-    required: false
-    default: 'info'
-  max-cost:
-    description: 'Maximum cost in dollars (e.g., 5.00)'
-    required: false
-    default: '10.00'
   regulations:
-    description: 'Comma-separated list of regulations (EU-AIA,GDPR,ISO-42001,HIPAA,SOC2)'
+    description: 'Comma-separated regulations: EU-AIA, GDPR, HIPAA, ISO-42001, SOC2'
     required: false
     default: 'EU-AIA'
-  format:
-    description: 'Report format (pdf, html, json, all)'
+  provider:
+    description: 'AI provider: claude (needs anthropic-api-key) or openai (needs openai-api-key)'
     required: false
-    default: 'html'
-  template:
-    description: 'Report template (default, detailed, executive)'
-    required: false
-    default: 'default'
-  ignore:
-    description: 'Comma-separated list of files/directories to ignore'
+    default: 'claude'
+  model:
+    description: 'Model name; empty uses the provider default'
     required: false
     default: ''
-  openai-key:
-    description: 'OpenAI API key (required)'
-    required: true
-  skip-confirmation:
-    description: 'Skip confirmation prompt (default: true for CI)'
+  anthropic-api-key:
+    description: 'Anthropic API key, for provider claude. Pass it from a secret.'
     required: false
-    default: 'true'
+    default: ''
+  openai-api-key:
+    description: 'OpenAI API key, for provider openai. Pass it from a secret.'
+    required: false
+    default: ''
+  max-cost:
+    description: 'Hard spend ceiling in dollars; the scan refuses to start or stops when reached'
+    required: false
+    default: '5.00'
+  min-severity:
+    description: 'Lowest severity to report: info, low, medium, high, critical'
+    required: false
+    default: 'info'
+  fail-on:
+    description: 'Fail the step when a finding is at or above this severity (low, medium, high, critical); empty never fails on findings'
+    required: false
+    default: ''
+  passes:
+    description: 'Analyze each file N times (1-5) and record how often each finding recurs'
+    required: false
+    default: '1'
+  ignore:
+    description: 'Comma-separated paths or patterns to skip'
+    required: false
+    default: ''
+  version:
+    description: 'clausi version from PyPI; empty installs the latest'
+    required: false
+    default: ''
+  artifact-name:
+    description: 'Name of the uploaded report artifact'
+    required: false
+    default: 'clausi-reports'
+
+outputs:
+  report-dir:
+    description: 'Directory holding the reports'
+    value: ${{ steps.scan.outputs.report-dir }}
 
 runs:
   using: 'composite'
   steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
-        python-version: '3.8'
-        
-    - name: Install Clausi CLI
-      run: pip install clausi-cli
+        python-version: '3.11'
+
+    - name: Install clausi
       shell: bash
-      
-    - name: Configure Clausi
+      env:
+        CLAUSI_VERSION: ${{ inputs.version }}
       run: |
-        clausi config set --openai-key "${{ inputs.openai-key }}"
-      shell: bash
-      
+        if [ -n "$CLAUSI_VERSION" ]; then
+          python -m pip install "clausi==$CLAUSI_VERSION"
+        else
+          python -m pip install clausi
+        fi
+
     - name: Run compliance scan
-      run: |
-        clausi scan "${{ inputs.path }}" \
-          --mode "${{ inputs.mode }}" \
-          --min-severity "${{ inputs.min-severity }}" \
-          --max-cost "${{ inputs.max-cost }}" \
-          --format "${{ inputs.format }}" \
-          --template "${{ inputs.template }}" \
-          --skip-confirmation="${{ inputs.skip-confirmation }}" \
-          $(echo "${{ inputs.regulations }}" | tr ',' '\n' | xargs -I {} echo "-r {}") \
-          $(if [ -n "${{ inputs.ignore }}" ]; then echo "${{ inputs.ignore }}" | tr ',' '\n' | xargs -I {} echo "--ignore {}"; fi)
+      id: scan
       shell: bash
-      continue-on-error: true
-      
-    - name: Upload scan report
-      uses: actions/upload-artifact@v3
+      # Inputs travel as environment variables, never pasted into the script,
+      # so a crafted input cannot run shell commands.
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+        SCAN_PATH: ${{ inputs.path }}
+        REGULATIONS: ${{ inputs.regulations }}
+        PROVIDER: ${{ inputs.provider }}
+        MODEL: ${{ inputs.model }}
+        MAX_COST: ${{ inputs.max-cost }}
+        MIN_SEVERITY: ${{ inputs.min-severity }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        PASSES: ${{ inputs.passes }}
+        IGNORE: ${{ inputs.ignore }}
+        REPORT_DIR: ${{ runner.temp }}/clausi-reports
+      run: |
+        case "$PROVIDER" in
+          claude) [ -n "$ANTHROPIC_API_KEY" ] || { echo "::error::provider claude needs the anthropic-api-key input"; exit 1; } ;;
+          openai) [ -n "$OPENAI_API_KEY" ] || { echo "::error::provider openai needs the openai-api-key input"; exit 1; } ;;
+          *) echo "::error::provider must be claude or openai"; exit 1 ;;
+        esac
+        args=(scan "$SCAN_PATH" --skip-confirmation --no-open-findings
+              -o "$REPORT_DIR" --max-cost "$MAX_COST"
+              --min-severity "$MIN_SEVERITY" --passes "$PASSES")
+        IFS=',' read -ra regs <<< "$REGULATIONS"
+        for r in "${regs[@]}"; do r="$(echo "$r" | xargs)"; [ -n "$r" ] && args+=(-r "$r"); done
+        if [ -n "$IGNORE" ]; then
+          IFS=',' read -ra skips <<< "$IGNORE"
+          for p in "${skips[@]}"; do p="$(echo "$p" | xargs)"; [ -n "$p" ] && args+=(--ignore "$p"); done
+        fi
+        [ -n "$FAIL_ON" ] && args+=(--fail-on "$FAIL_ON")
+        # Provider last: `--claude` takes an optional model, so it must not swallow the next flag.
+        if [ -n "$MODEL" ]; then args+=("--$PROVIDER" "$MODEL"); else args+=("--$PROVIDER"); fi
+        echo "report-dir=$REPORT_DIR" >> "$GITHUB_OUTPUT"
+        clausi "${args[@]}"
+
+    - name: Upload reports
       if: always()
+      uses: actions/upload-artifact@v4
       with:
-        name: clausi-compliance-report
-        path: reports/
-        retention-days: 30 
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/clausi-reports
+        if-no-files-found: ignore
+        retention-days: 30
