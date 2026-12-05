@@ -527,6 +527,7 @@ clausi --help       Show help
 | `--max-cost FLOAT` | Hard spend ceiling. Refuses to start if the estimate exceeds it, and stops mid-scan if real usage reaches it (both exit 2) |
 | `--passes N` | Analyze each file N times (1-5) and report how often each finding recurs. One pass is a sample: model output varies run to run. A single pass already in the local cache counts as the first of N, so `--passes 3` after a default scan pays for two more |
 | `--min-severity LEVEL` | Only report findings at or above this severity |
+| `--changed-since GIT_REF` | Scan only files changed since this ref's merge base (plus uncommitted and untracked files). For pull requests; findings in other files carry forward and are not counted as fixed |
 | `--fail-on LEVEL` | Exit 1 when any finding is at or above this severity (`low`, `medium`, `high`, `critical`). Reports are still written. For CI gates |
 | `--show-details` | Show per-file token and cost estimates |
 | `--select-clauses` | Pick clauses interactively before scanning |
@@ -554,6 +555,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                        # so changed-since can see the base branch
 
       - uses: earosenfeld/clausi-cli@master
         id: clausi
@@ -563,6 +566,7 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           max-cost: '2.00'                      # hard spend ceiling per run
           fail-on: high                         # fail the job on high or critical findings
+          changed-since: origin/${{ github.base_ref }}   # scan only the files this PR changed
 
       # Optional: show findings on the PR's code (needs `permissions: security-events: write`)
       - uses: github/codeql-action/upload-sarif@v3
@@ -573,7 +577,7 @@ jobs:
 
 Inputs: `path`, `regulations`, `provider`, `model`, `anthropic-api-key`,
 `openai-api-key`, `max-cost`, `min-severity`, `fail-on`, `passes`, `ignore`,
-`version` (pin a clausi release) and `artifact-name`. The step fails with exit 2
+`changed-since`, `version` (pin a clausi release) and `artifact-name`. The step fails with exit 2
 if the scan could not run or hit `max-cost`, and with exit 1 when `fail-on`
 trips. Findings are an automated first pass for a person to review, so start
 without `fail-on` and add it once the results suit your codebase.

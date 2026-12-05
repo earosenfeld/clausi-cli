@@ -175,13 +175,17 @@ class MarkdownGenerator:
         not_assessed = audit_meta.get("not_assessed") or []
 
         if not (unsupported or ignored or unreadable or truncated or failed
-                or not_assessed or audit_meta.get("passes")):
+                or not_assessed or audit_meta.get("passes") or audit_meta.get("changed_since")):
             return []
 
         lines = ["## Coverage and Limits", "",
                  "This report covers only the files listed as analyzed. Anything below was "
                  "**not examined** - absence of a finding for it does not indicate compliance.", ""]
 
+        if audit_meta.get("changed_since"):
+            lines += [f"- **Partial scan:** only files changed since `{audit_meta['changed_since']}` "
+                      "were analyzed. Findings in other files are carried forward from the last "
+                      "full scan, not re-examined."]
         if unsupported:
             total = sum(unsupported.values())
             top = ", ".join(f"`{ext}` ({n})" for ext, n in list(unsupported.items())[:8])

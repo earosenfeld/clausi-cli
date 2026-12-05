@@ -46,6 +46,10 @@ inputs:
     description: 'Fail the step when a finding is at or above this severity (low, medium, high, critical); empty never fails on findings'
     required: false
     default: ''
+  changed-since:
+    description: 'Scan only files changed since this git ref, e.g. origin/main (needs actions/checkout with fetch-depth: 0)'
+    required: false
+    default: ''
   passes:
     description: 'Analyze each file N times (1-5) and record how often each finding recurs'
     required: false
@@ -102,6 +106,7 @@ runs:
         MAX_COST: ${{ inputs.max-cost }}
         MIN_SEVERITY: ${{ inputs.min-severity }}
         FAIL_ON: ${{ inputs.fail-on }}
+        CHANGED_SINCE: ${{ inputs.changed-since }}
         PASSES: ${{ inputs.passes }}
         IGNORE: ${{ inputs.ignore }}
         REPORT_DIR: ${{ runner.temp }}/clausi-reports
@@ -121,6 +126,7 @@ runs:
           for p in "${skips[@]}"; do p="$(echo "$p" | xargs)"; [ -n "$p" ] && args+=(--ignore "$p"); done
         fi
         [ -n "$FAIL_ON" ] && args+=(--fail-on "$FAIL_ON")
+        [ -n "$CHANGED_SINCE" ] && args+=(--changed-since "$CHANGED_SINCE")
         # Provider last: `--claude` takes an optional model, so it must not swallow the next flag.
         if [ -n "$MODEL" ]; then args+=("--$PROVIDER" "$MODEL"); else args+=("--$PROVIDER"); fi
         echo "report-dir=$REPORT_DIR" >> "$GITHUB_OUTPUT"

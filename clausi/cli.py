@@ -505,6 +505,40 @@ def _reproduction_command() -> str:
     return shlex.join(["clausi", *args])
 
 
+def _git_changed_files(project: str, ref: str) -> List[str]:
+    """Paths (relative to `project`, forward slashes) changed since `ref`'s
+    merge base with HEAD, including uncommitted and untracked files."""
+    import subprocess
+
+    def git(*args):
+        done = subprocess.run(["git", "-C", project, *args], capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError((done.stderr or done.stdout).strip() or f"git {' '.join(args)} failed")
+        return done.stdout
+
+    base = git("merge-base", ref, "HEAD").strip()
+    changed = git("diff", "--name-only", "--relative", "--diff-filter=ACMR", base).splitlines()
+    untracked = git("ls-files", "--others", "--exclude-standard").splitlines()
+    return sorted({p.strip() for p in changed + untracked if p.strip()})
+
+
+def _only_changed(files: List[dict], project: str, ref: str) -> List[dict]:
+    """Keep the files a pull request touched. Exits 2 if git cannot answer."""
+    try:
+        changed = set(_git_changed_files(project, ref))
+    except (RuntimeError, OSError) as e:
+        console.print(f"[red]Error: --changed-since {escape(ref)}: {escape(str(e))}[/red]")
+        console.print("[dim]In GitHub Actions, check out with fetch-depth: 0 so the base ref exists.[/dim]")
+        sys.exit(EXIT_DID_NOT_RUN)
+    kept = [f for f in files if str(f["path"]).replace("\\", "/") in changed]
+    console.print(f"Changed since {escape(ref)}: {_plural(len(kept))} to analyze "
+                  f"(of {len(files)} in scope)", highlight=False)
+    if not kept:
+        console.print("[green]No scannable files changed - nothing to analyze.[/green]")
+        sys.exit(0)
+    return kept
+
+
 def _discover_and_filter_files(abs_path: str, ignore: Optional[tuple],
                                 exclude_paths: Optional[List[Path]] = None) -> Tuple[List[dict], Dict[str, Any]]:
     """Discover and filter files to analyze."""
@@ -889,6 +923,8 @@ def list_models():
                    "in the local cache is reused, so raising N only pays for the "
                    "extra passes.")
 @click.option("--min-severity", type=click.Choice(["info", "low", "medium", "high", "critical"]), default="info", help="Minimum severity to report")
+@click.option("--changed-since", metavar="GIT_REF", default=None,
+              help="Scan only files changed since this git ref (e.g. origin/main), for pull-request CI")
 @click.option("--fail-on", type=click.Choice(["low", "medium", "high", "critical"]), default=None,
               help="Exit 1 when any finding is at or above this severity (for CI gates)")
 @click.option("--ignore", multiple=True, help="Ignore files/directories (can be given multiple times)")
@@ -901,7 +937,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
           openai_model: Optional[str], claude_code: bool, codex: bool,
           select_clauses: bool, include_clauses: Optional[List[str]],
           exclude_clauses: Optional[List[str]], preset: Optional[str], verbose: bool,
-          skip_confirmation: bool, max_cost: Optional[float], show_details: bool, passes: int, min_severity: str, fail_on: Optional[str], ignore: Optional[List[str]],
+          skip_confirmation: bool, max_cost: Optional[float], show_details: bool, passes: int, min_severity: str, changed_since: Optional[str], fail_on: Optional[str], ignore: Optional[List[str]],
           open_findings: bool, show_markdown: bool, show_cache_stats: Optional[bool], no_cache: bool):
     """Run a compliance scan of your codebase on your own AI. Reports are written locally."""
     show_details = show_details or verbose
@@ -951,6 +987,11 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         # Never scan our own output or state - see scanner.scan_directory_with_coverage.
         exclude_paths=[output_path, Path(abs_path) / ".clausi"],
     )
+    scanned_paths = None
+    if changed_since:
+        files = _only_changed(files, abs_path, changed_since)
+        scope_meta["changed_since"] = changed_since
+        scanned_paths = [f["path"] for f in files]
 
     # Resolve each regulation's clauses locally (bundled YAML + project/custom)
     regulation_data = {}
@@ -1123,6 +1164,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                 regulation=reg_code,
                 project_path=Path(abs_path),
                 output_dir=reg_output_dir,
+                scanned_paths=scanned_paths,
             )
             all_findings.extend(result["findings"])
             audit_meta = {

@@ -1360,6 +1360,10 @@ class PDFReportGenerator:
             ("Regulation pack SHA-256", pack_hash),
             ("Reproduction command", _clean(audit_meta.get("scan_command")) or "Not recorded"),
         ]
+        if audit_meta.get("changed_since"):
+            position = [label for label, _ in rows].index("Scope boundary")
+            rows.insert(position, ("Partial scan", f"Only files changed since {_clean(audit_meta['changed_since'])} "
+                                   "were analyzed; other files were not re-examined."))
         analysis_passes = _analysis_passes(audit_meta)
         if analysis_passes:
             position = [label for label, _ in rows].index("Scope boundary")

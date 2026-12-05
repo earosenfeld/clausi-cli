@@ -234,8 +234,14 @@ def prepare_findings(
     project_path: Path,
     output_dir: Path,
     scanned_at: Optional[str] = None,
+    scanned_paths: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
-    """Enrich findings and prepare, but do not yet persist, lifecycle state."""
+    """Enrich findings and prepare, but do not yet persist, lifecycle state.
+
+    `scanned_paths` marks a partial scan (--changed-since): prior findings in
+    files outside it were not looked at, so they are carried forward instead
+    of being reported as no longer detected.
+    """
     scanned_at = scanned_at or datetime.now(timezone.utc).isoformat()
     output_dir = Path(output_dir)
     remediation_path = Path(project_path) / ".clausi" / "remediation.yml"
@@ -348,7 +354,15 @@ def prepare_findings(
             "status": workflow_status,
         }
 
-    resolved_ids = sorted(set(previous_findings) - current_ids)
+    missing = set(previous_findings) - current_ids
+    if scanned_paths is not None:
+        scanned = {_path_key(p) for p in scanned_paths}
+        for prior_id in sorted(missing):
+            prior = previous_findings.get(prior_id) or {}
+            if _path_key(prior.get("file_path")) not in scanned:
+                current_snapshot[prior_id] = prior  # not re-examined; keep for the next full scan
+                missing.discard(prior_id)
+    resolved_ids = sorted(missing)
     changes["resolved"] = len(resolved_ids)
 
     # Name the findings that closed, not just how many. "Three critical gaps

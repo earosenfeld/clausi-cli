@@ -158,3 +158,23 @@ def test_only_a_moved_risk_band_counts_as_changed(tmp_path: Path):
     rescored.update({"impact_score": 5, "likelihood_score": 5})  # 25: Critical
     prepare_findings([rescored], "EU-AIA", project, output)
     assert rescored["change_status"] == "changed"
+
+
+def test_partial_scan_does_not_resolve_findings_it_did_not_look_at(tmp_path: Path):
+    project = tmp_path / "project"
+    output = project / "clausi" / "reports"
+    project.mkdir()
+    other = _finding()
+    other["file_path"] = "src/other.py"
+    commit_lifecycle(prepare_findings([_finding(), other], "EU-AIA", project, output))
+
+    # Only src/model.py changed, and its finding is gone.
+    partial = prepare_findings([], "EU-AIA", project, output, scanned_paths=["src/model.py"])
+    assert partial["change_summary"]["resolved"] == 1
+    assert [r["file_path"] for r in partial["resolved_findings"]] == ["src/model.py"]
+    commit_lifecycle(partial)
+
+    # The untouched file's finding survives for the next full scan.
+    full = prepare_findings([other], "EU-AIA", project, output)
+    assert other["change_status"] == "unchanged"
+    assert full["change_summary"]["resolved"] == 0

@@ -1456,3 +1456,31 @@ def test_terminal_lists_worst_findings_first_with_their_file(tmp_path, monkeypat
     assert out.index("no human override") < out.index("minor gap")
     assert "app.py" in out and "lines 7-9" in out
     assert "more in findings.md" in out
+
+
+def test_changed_since_scans_only_what_changed(tmp_path, monkeypatch):
+    import subprocess
+
+    from click.testing import CliRunner
+
+    cli_module, project = _fake_local_scan(tmp_path, monkeypatch, [])
+    (project / "old.py").write_text("x = 1\n", encoding="utf-8")
+    git = lambda *a: subprocess.run(["git", "-C", str(project), *a], check=True, capture_output=True)
+    git("init", "-q")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "add", ".")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base")
+    git("branch", "base")
+    (project / "app.py").write_text("print('changed')\n", encoding="utf-8")
+    (project / "new.py").write_text("y = 2\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli_module.cli, [
+        "scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache", "--changed-since", "base"])
+    assert result.exit_code == 0, result.output
+    assert "2 files to analyze (of 3 in scope)" in result.output
+    report = (project / "clausi" / "reports" / "findings.md").read_text(encoding="utf-8")
+    assert "Partial scan" in report
+
+    bad = CliRunner().invoke(cli_module.cli, [
+        "scan", str(project), "-r", "EU-AIA", "--claude-code", "--changed-since", "no-such-ref"])
+    assert bad.exit_code == 2
+    assert "fetch-depth: 0" in bad.output
