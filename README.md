@@ -206,7 +206,7 @@ clausi scan . --show-cache-stats
 clausi scan . --no-cache
 ```
 
-Every scan writes five local customer outputs:
+Every scan writes these reports locally:
 
 - `report.pdf` - a stakeholder-ready decision brief, action plan, detailed
   evidence cards, and clause traceability matrix
@@ -215,6 +215,8 @@ Every scan writes five local customer outputs:
 - `traceability_matrix.md` - clause-to-finding coverage
 - `remediation_register.csv` - an operational owner, due-date, status, ticket,
   risk, and closure-evidence register for Excel, Sheets, or a GRC import
+- `findings.sarif` - the findings in SARIF 2.1.0, for GitHub code scanning or
+  any SARIF viewer, so each one shows on the lines it cites
 
 Clausi also writes `scan_snapshot.json` beside the reports and maintains
 `.clausi/remediation.yml` in the scanned project. Finding IDs remain stable
@@ -542,12 +544,19 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: earosenfeld/clausi-cli@master
+        id: clausi
         with:
           regulations: EU-AIA,GDPR
           provider: claude                      # or openai, with openai-api-key
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           max-cost: '2.00'                      # hard spend ceiling per run
           fail-on: high                         # fail the job on high or critical findings
+
+      # Optional: show findings on the PR's code (needs `permissions: security-events: write`)
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: ${{ steps.clausi.outputs.report-dir }}
 ```
 
 Inputs: `path`, `regulations`, `provider`, `model`, `anthropic-api-key`,

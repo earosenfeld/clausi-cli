@@ -1274,3 +1274,47 @@ def test_summary_lines_end_at_a_word():
     assert clipped.endswith("...") and not clipped[:-3].endswith(" ")
     assert len(clipped) <= 143
     assert _clip("a\nb") == "a b"
+
+
+# --- SARIF ------------------------------------------------------------------
+
+
+def test_sarif_puts_each_finding_on_its_lines():
+    from clausi.core.sarif_report import build_sarif
+
+    findings = [
+        {"clause_id": "Article-14", "severity": "critical", "file_path": "src\\ui app.py",
+         "location": "lines 40-45", "explanation": "No human review.", "finding_id": "CL-X-1",
+         "recommended_solution": "Add a review queue."},
+        {"clause_id": "Article-14", "severity": "medium", "file_path": ".github/x.py", "location": "N/A",
+         "explanation": "Minor."},
+        {"clause_id": "TOKEN-USAGE"},
+    ]
+    sarif = build_sarif(findings, "EU AI Act", "EU-AIA", [{"id": "Article-14", "title": "Human Oversight"}])
+    run = sarif["runs"][0]
+
+    assert sarif["version"] == "2.1.0"
+    assert [r["id"] for r in run["tool"]["driver"]["rules"]] == ["EU-AIA/Article-14"]
+    assert run["tool"]["driver"]["rules"][0]["properties"]["security-severity"] == "9.5"
+    first, second = run["results"]
+    assert first["level"] == "error"
+    assert first["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "src/ui%20app.py"
+    assert first["locations"][0]["physicalLocation"]["region"] == {"startLine": 40, "endLine": 45}
+    assert first["partialFingerprints"] == {"clausiFindingId/v1": "CL-X-1"}
+    assert "Suggested fix: Add a review queue." in first["message"]["text"]
+    assert second["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == ".github/x.py"
+    assert "region" not in second["locations"][0]["physicalLocation"]
+    assert second["level"] == "warning"
+
+
+def test_scan_writes_a_sarif_file(tmp_path, monkeypatch):
+    import json
+
+    from click.testing import CliRunner
+
+    cli_module, project = _fake_local_scan(
+        tmp_path, monkeypatch, [{"clause_id": "Article-14", "severity": "high", "line_start": 1, "line_end": 1}])
+    result = CliRunner().invoke(cli_module.cli, ["scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache"])
+    assert result.exit_code == 0, result.output
+    sarif = json.loads((project / "clausi" / "reports" / "findings.sarif").read_text(encoding="utf-8"))
+    assert sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 1

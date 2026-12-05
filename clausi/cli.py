@@ -1158,6 +1158,8 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                 regulation_metadata=reg_data,
             )
             save_remediation_register(result["findings"], reg_output_dir)
+            from clausi.core.sarif_report import save_sarif
+            save_sarif(result["findings"], reg_output_dir, reg_data["name"], reg_code, reg_data["clauses"])
             commit_lifecycle(lifecycle)
             if len(regulations) > 1:
                 # With one regulation this is the same path the closing line
