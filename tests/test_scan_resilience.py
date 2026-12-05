@@ -1379,3 +1379,40 @@ def test_over_budget_is_did_not_run_not_findings(tmp_path, monkeypatch):
     assert result.exit_code == cli_module.EXIT_DID_NOT_RUN == 2, result.output
     assert "$0.0001" in result.output
 
+
+
+def test_local_agent_passes_run_side_by_side_but_api_passes_do_not(monkeypatch):
+    import threading
+    import time as _time
+
+    from clausi.core.ai_provider import LocalAgentProvider
+
+    class _Agent(LocalAgentProvider):
+        name = "fake-agent"
+        friendly_name = "Fake"
+
+        def __init__(self):
+            super().__init__()
+            self.live = 0
+            self.peak = 0
+            self.lock = threading.Lock()
+
+        def analyze_code(self, regulation, clauses, file_path, code):
+            with self.lock:
+                self.live += 1
+                self.peak = max(self.peak, self.live)
+            _time.sleep(0.05)
+            with self.lock:
+                self.live -= 1
+            return {"findings": [{"clause_id": "X-1", "severity": "high"}],
+                    "prompt_tokens": 1, "completion_tokens": 1}
+
+    agent = _Agent()
+    result = run_scan(files=FILES, regulation="Reg", clauses=CLAUSES, provider=agent,
+                      cache=_NullCache(), passes=3)
+    assert agent.peak == 3
+    assert result["findings"][0]["detection_count"] == 3
+
+    api = _PricedProvider(findings=[{"clause_id": "X-1", "severity": "high"}])
+    run_scan(files=FILES, regulation="Reg", clauses=CLAUSES, provider=api, cache=_NullCache(), passes=3)
+    assert len(api.calls) == 3  # serial path still makes every pass

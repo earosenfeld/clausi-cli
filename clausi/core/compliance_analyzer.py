@@ -368,7 +368,7 @@ def analyze_file(provider: AIProvider, cache: LocalCache, regulation: str,
                   clauses: List[Dict[str, Any]], clause_ids: Optional[List[str]],
                   file_data: Dict[str, Any], budget: Optional["CostBudget"] = None,
                   projected_cost: float = 0.0, max_file_chars: int = MAX_FILE_CHARS,
-                  passes: int = 1):
+                  passes: int = 1, pass_workers: int = 1):
     """Analyze a single file, using the cache when possible.
 
     Returns (findings, prompt_tokens, completion_tokens, cost).
@@ -428,7 +428,7 @@ def analyze_file(provider: AIProvider, cache: LocalCache, regulation: str,
         try:
             findings, usage, not_assessed = _analyze_uncached(
                 provider, cache, regulation, clauses, file_path, content, cache_key,
-                passes=passes, seed_pass=seed_pass,
+                passes=passes, seed_pass=seed_pass, pass_workers=pass_workers,
             )
         except Exception:
             # Release the reservation. A failed call produced no findings, and
@@ -484,9 +484,33 @@ def _confidence(finding: Dict[str, Any]) -> float:
         return 0.0
 
 
+def _run_passes(provider, regulation, clauses, file_path, content, count: int, workers: int):
+    """Yield `count` analyses of one file.
+
+    In parallel only for a local agent CLI, which has no per-token bill: for an
+    API key, running passes one after another lets passes 2..N read the
+    provider's prompt cache, and running them at once would pay full price for
+    each. Serial is also the fallback when there is no spare worker capacity.
+    """
+    from clausi.core.ai_provider import LocalAgentProvider
+
+    def one():
+        return provider.analyze_code(regulation, clauses, file_path, content)
+
+    if count > 1 and workers > 1 and isinstance(provider, LocalAgentProvider):
+        with ThreadPoolExecutor(max_workers=min(workers, count)) as pool:
+            futures = [pool.submit(one) for _ in range(count)]
+            for future in futures:
+                yield future.result()
+        return
+    for _ in range(count):
+        yield one()
+
+
 def _analyze_uncached(provider, cache, regulation, clauses, file_path, content,
                        cache_key, passes: int = 1,
-                       seed_pass: Optional[Dict[str, Any]] = None):
+                       seed_pass: Optional[Dict[str, Any]] = None,
+                       pass_workers: int = 1):
     """Call the provider and cache the result. Caller holds the key lock.
 
     `seed_pass` is an earlier single-pass result for the same content; when
@@ -513,8 +537,8 @@ def _analyze_uncached(provider, cache, regulation, clauses, file_path, content,
         not_assessed = seed_pass.get("not_assessed") or []
         remaining -= 1
 
-    for _ in range(remaining):
-        result = provider.analyze_code(regulation, clauses, file_path, content)
+    for result in _run_passes(provider, regulation, clauses, file_path, content,
+                              remaining, pass_workers):
         remapped = [_remap_finding(raw, file_path) for raw in result["findings"]]
         for finding in remapped:
             canonical = canonical_clause_id(finding["clause_id"], clauses)
@@ -586,11 +610,15 @@ def run_scan(files: List[Dict[str, Any]], regulation: str, clauses: List[Dict[st
                               max_file_chars, passes)
     projected = {f["path"]: f["cost"] for f in estimate["per_file"]}
 
+    # Spare capacity goes to running a file's passes side by side, keeping the
+    # total in flight at MAX_WORKERS.
+    pass_workers = max(1, min(passes, MAX_WORKERS // max(1, len(files))))
+
     def _work(file_data):
         return analyze_file(
             provider, cache, regulation, scoped_clauses, clause_ids, file_data,
             budget=budget, projected_cost=projected.get(file_data["path"], 0.0),
-            max_file_chars=max_file_chars, passes=passes,
+            max_file_chars=max_file_chars, passes=passes, pass_workers=pass_workers,
         )
 
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, max(1, len(files)))) as executor:
