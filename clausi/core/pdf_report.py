@@ -1920,9 +1920,10 @@ class PDFReportGenerator:
         table = Table([[[
             Paragraph("DATA PATH", self.styles["eyebrow"]),
             Paragraph(
-                "Report generation occurred locally. Relevant code snippets may have been "
-                "sent directly to the AI provider selected for the scan under the customer's "
-                "own account. Clausi infrastructure is not in that data path.",
+                "Report generation occurred locally. The contents of each analyzed file "
+                "(up to the per-file limit) were sent directly to the AI provider selected "
+                "for the scan, under the customer's own account. Files excluded from the "
+                "scan were not read. Clausi infrastructure is not in that data path.",
                 self.styles["body"],
             ),
         ]]], colWidths=[CONTENT_WIDTH])

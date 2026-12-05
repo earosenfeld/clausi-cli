@@ -14,8 +14,10 @@ server in the scan path, no account, no login, and no credits system.
 We never receive, store, or process your source code - it is architecturally
 impossible, because there's no backend for it to go to.
 
-**What does leave your machine:** to run the AI analysis, Clausi sends
-relevant code snippets to the AI provider *you* choose - either through a
+**What does leave your machine:** to run the AI analysis, Clausi sends the
+contents of each file it scans (up to 60,000 characters per file; anything you
+exclude with `.clausiignore` or `--ignore` is never read) to the AI provider
+*you* choose - either through a
 coding agent already installed and signed in on your machine (Claude Code or
 the Codex CLI), or through your own Anthropic (`api.anthropic.com`) or OpenAI
 (`api.openai.com`) account under your own API key. Either way you're billed
