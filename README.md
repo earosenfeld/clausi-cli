@@ -293,7 +293,8 @@ Clausi shells out to the `claude` or `codex` binary already on your `PATH` and
 passes the prompt over stdin. There is no API key to configure and no
 per-token charge from Clausi or from the provider's API - the work runs
 under whatever plan already covers that CLI. Clausi cannot see that plan, so
-these runs show no cost estimate and skip the confirmation prompt; reports
+these runs show no cost estimate and ask for confirmation only before a large run
+(over 40 agent calls; cached files make none); reports
 record the cost as covered by your agent plan rather than as a dollar figure.
 
 Requirements:

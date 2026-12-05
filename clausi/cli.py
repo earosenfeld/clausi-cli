@@ -417,6 +417,11 @@ def _validate_regulations(regulations: List[str], path: str) -> None:
     sys.exit(2)
 
 
+# Above this many agent calls a local-agent scan asks before starting: each
+# call is a full agent run against the user's plan and its usage limits.
+LARGE_AGENT_RUN = 40
+
+
 def _money(amount: float) -> str:
     """Dollars to cents, or to the hundredth of a cent below one cent: "$0.00" for a
     nonzero ceiling reads as a bug."""
@@ -987,7 +992,16 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
     budget = compliance_analyzer.CostBudget(max_cost)
 
     # The prompt exists to approve a charge. A local agent scan has none to
-    # approve, so asking would only add a keystroke to the first-run path.
+    # approve, so asking would only add a keystroke to the first-run path -
+    # unless the run is big enough to eat a real share of the user's plan.
+    agent_calls = len(files) * len(regulations) * passes
+    if local_agent and not skip_confirmation and agent_calls > LARGE_AGENT_RUN:
+        if not click.confirm(
+            f"\nThis makes up to {agent_calls} {local_agent} calls on your plan "
+            f"({_plural(len(files))} x {len(regulations)} regulation(s) x {passes} pass(es)). Continue?"
+        ):
+            console.print("[yellow]Analysis cancelled by user[/yellow]")
+            sys.exit(0)
     if not skip_confirmation and not local_agent:
         if not click.confirm(f"\nProceed with analysis? Estimated cost: ${est_cost:.2f}"):
             console.print("[yellow]Analysis cancelled by user[/yellow]")

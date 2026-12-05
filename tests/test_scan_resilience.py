@@ -1163,3 +1163,22 @@ def test_report_time_is_local_with_its_offset(monkeypatch):
         assert shown == "December 4, 2026 at 17:12 (UTC-08:00)"
     shown = _display_timestamp("2026-12-05T01:12:00+00:00")
     assert "(UTC" in shown and " 0" not in shown.split(",")[0]
+
+
+def test_large_local_agent_run_asks_first(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    cli_module, project = _fake_local_scan(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(cli_module, "LARGE_AGENT_RUN", 1)
+    (project / "b.py").write_text("print('b')\n", encoding="utf-8")
+
+    declined = CliRunner().invoke(cli_module.cli, [
+        "scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache"], input="n\n")
+    assert declined.exit_code == 0
+    assert "up to 2 Claude Code calls" in declined.output
+    assert not (project / "clausi" / "reports" / "findings.md").exists()
+
+    skipped = CliRunner().invoke(cli_module.cli, [
+        "scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache", "-y"])
+    assert skipped.exit_code == 0, skipped.output
+    assert "calls on your plan" not in skipped.output
