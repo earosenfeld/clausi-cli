@@ -749,31 +749,28 @@ class ClausInteractiveTUI:
         # Build regulation flags
         reg_flags = " ".join([f"-r {r}" for r in selected_regs])
 
-        # Step 4: Additional options
-        console.print()
-        preset_choices = [
-            questionary.Choice("Standard scan (all clauses)", shortcut_key="1"),
-            questionary.Choice("Critical-only preset (faster, cheaper)", shortcut_key="2"),
-            questionary.Choice("High-priority preset", shortcut_key="3")
+        # Step 4: scope. Only presets every selected regulation defines: a
+        # custom regulation has none, and scan stops on a preset it lacks.
+        from clausi.core import clause_selector
+        offered = [
+            ("critical-only", "Critical-only preset (faster, a triage pass)"),
+            ("high-priority", "High-priority preset (a triage pass)"),
         ]
-        preset_choice = questionary.select(
-            "Additional options:",
-            choices=preset_choices,
-            qmark="",
-            pointer="→",
-            use_shortcuts=True
-        ).ask()
-
-        # Handle user cancellation
-        if preset_choice is None:
-            console.print("\n[yellow]Scan cancelled[/yellow]\n")
-            return
-
+        offered = [(name, label) for name, label in offered
+                   if all(clause_selector.get_preset_clauses(r, name) for r in selected_regs)]
         preset_flag = ""
-        if preset_choice == "Critical-only preset (faster, cheaper)":
-            preset_flag = "--preset critical-only"
-        elif preset_choice == "High-priority preset":
-            preset_flag = "--preset high-priority"
+        if offered:
+            console.print()
+            choices = [questionary.Choice("Full scan (all clauses)", value="", shortcut_key="1")]
+            choices += [questionary.Choice(label, value=f"--preset {name}", shortcut_key=str(i))
+                        for i, (name, label) in enumerate(offered, start=2)]
+            preset_choice = questionary.select(
+                "Scope:", choices=choices, qmark="", pointer="→", use_shortcuts=True
+            ).ask()
+            if preset_choice is None:
+                console.print("\n[yellow]Scan cancelled[/yellow]\n")
+                return
+            preset_flag = preset_choice
 
         # Build and run command
         args = ["scan", path, *reg_flags.split()]
