@@ -204,6 +204,34 @@ VALID_ABSTENTION_REASONS = {
 }
 
 
+def _compact(text: str) -> str:
+    key = "".join(ch for ch in str(text).lower() if ch.isalnum())
+    if key.startswith("art") and not key.startswith("article"):
+        key = "article" + key[3:]  # "Art. 14" -> "article14"
+    return key
+
+
+def canonical_clause_id(raw_id: Any, clauses: List[Dict[str, Any]]) -> str:
+    """The pack's own ID for whatever form of it the model returned.
+
+    Models write "Article 14", "article-14" or "EU AI Act Article-14" for
+    "Article-14". A finding whose ID matches no clause drops out of the
+    traceability matrix and the per-clause counts, so map spacing, case and
+    a leading regulation name back onto the real ID. Anything still
+    ambiguous or unknown is returned unchanged.
+    """
+    raw = str(raw_id or "").strip()
+    ids = [str(c.get("id", "")) for c in clauses if c.get("id")]
+    if not raw or raw in ids:
+        return raw
+    key = _compact(raw)
+    by_key = {_compact(i): i for i in ids}
+    if key in by_key:
+        return by_key[key]
+    suffix = [real for k, real in by_key.items() if k and key.endswith(k)]
+    return suffix[0] if len(suffix) == 1 else raw
+
+
 def _remap_not_assessed(raw_entries: Any, file_path: str) -> List[Dict[str, Any]]:
     """Normalize the model's abstentions.
 
@@ -487,10 +515,18 @@ def _analyze_uncached(provider, cache, regulation, clauses, file_path, content,
 
     for _ in range(remaining):
         result = provider.analyze_code(regulation, clauses, file_path, content)
-        pass_findings.append([_remap_finding(raw, file_path) for raw in result["findings"]])
+        remapped = [_remap_finding(raw, file_path) for raw in result["findings"]]
+        for finding in remapped:
+            canonical = canonical_clause_id(finding["clause_id"], clauses)
+            if canonical != finding["clause_id"]:
+                finding["clause_id_reported"] = finding["clause_id"]
+                finding["clause_id"] = canonical
+        pass_findings.append(remapped)
         # Abstentions from the last pass: they describe the same file, and
         # merging them across passes would double-count the same clause.
         not_assessed = _remap_not_assessed(result.get("not_assessed"), file_path)
+        for entry in not_assessed:
+            entry["clause_id"] = canonical_clause_id(entry["clause_id"], clauses)
         prompt_total += result.get("prompt_tokens", 0)
         completion_total += result.get("completion_tokens", 0)
         cost_total += provider.estimate_cost(

@@ -1108,3 +1108,26 @@ def test_config_screen_mounts_with_any_saved_provider(monkeypatch, saved):
 
     value = asyncio.run(run())
     assert value == (saved if saved in ("codex", "claude-code") else "claude")
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("Article-14", "Article-14"),
+    ("Article 14", "Article-14"),
+    ("article_14", "Article-14"),
+    ("Art. 14", "Article-14"),
+    ("EU AI Act Article-14", "Article-14"),
+    ("Article 99", "Article 99"),   # unknown stays as the model wrote it
+    ("", ""),
+])
+def test_clause_ids_map_back_to_the_pack(raw, expected):
+    clauses = [{"id": "Article-9"}, {"id": "Article-14"}, {"id": "Article-15-22"}]
+    assert compliance_analyzer.canonical_clause_id(raw, clauses) == expected
+
+
+def test_scan_records_the_id_the_model_actually_wrote():
+    provider = _PricedProvider(findings=[{"clause_id": "X 1", "severity": "high"}])
+    result = run_scan(files=FILES, regulation="Reg", clauses=CLAUSES,
+                      provider=provider, cache=_NullCache())
+    finding = result["findings"][0]
+    assert finding["clause_id"] == "X-1"
+    assert finding["clause_id_reported"] == "X 1"
