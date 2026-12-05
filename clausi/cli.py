@@ -11,7 +11,7 @@ import sys
 import json
 import shutil
 import shlex
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
 
@@ -1052,7 +1052,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             )
             all_findings.extend(result["findings"])
             audit_meta = {
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
                 "provider": provider,
                 # An agent CLI picks its own model and does not tell us which.
                 # Recorded explicitly, because a blank field rendered as "Not
@@ -1130,7 +1130,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             console.print(f"  [dim]{err}[/dim]")
 
     metadata = {
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "path": path,
         "regulations": regulations,
         "files_analyzed": len(files),

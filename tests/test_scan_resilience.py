@@ -1139,3 +1139,17 @@ def test_a_legacy_claude_model_gets_a_warning(capsys):
     _warn_if_model_unpriced("claude", "claude-3-5-sonnet-20241022")
     out = capsys.readouterr().out
     assert "older model" in out and "claude-opus-5" in out
+
+
+def test_report_time_is_local_with_its_offset(monkeypatch):
+    import time
+
+    from clausi.core.pdf_report import _display_timestamp
+
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    if hasattr(time, "tzset"):
+        time.tzset()
+        shown = _display_timestamp("2026-12-05T01:12:00")   # naive = recorded in UTC
+        assert shown == "December 4, 2026 at 17:12 (UTC-08:00)"
+    shown = _display_timestamp("2026-12-05T01:12:00+00:00")
+    assert "(UTC" in shown and " 0" not in shown.split(",")[0]

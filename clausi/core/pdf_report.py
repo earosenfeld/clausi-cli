@@ -6,7 +6,7 @@ hosted rendering service in the report path.
 """
 
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from textwrap import wrap
 from typing import Any, Dict, Iterable, List, Optional
@@ -115,6 +115,32 @@ def _fit_label(text: str, width: float, font: str = "Helvetica-Bold",
     while text and stringWidth(text + "\u2026", font, size) > width:
         text = text[:-1]
     return (text.rstrip() + "\u2026") if text else ""
+
+
+def _stacked_bar_chart(rows: List[Any], width: float) -> Drawing:
+    """Bars with each label on its own line above the bar.
+
+    For long labels such as clause titles: side by side, "Accuracy, Robustness
+    and Cybersecurity" was cut to "Accuracy, Robustness an...".
+    """
+    row_height = BAR_ROW_HEIGHT + 9
+    height = max(1, len(rows)) * row_height
+    drawing = Drawing(width, height)
+    track_width = width - BAR_VALUE_WIDTH
+    peak = max([value for _, value, _ in rows] or [0]) or 1
+    for index, (label, value, color) in enumerate(rows):
+        top = height - index * row_height
+        drawing.add(String(0, top - 8, _fit_label(label, width - 2),
+                           fontName="Helvetica-Bold", fontSize=6.6, fillColor=SLATE_700))
+        y = top - 8 - 10
+        drawing.add(Rect(0, y, track_width, 6.5, fillColor=SLATE_50, strokeColor=None))
+        if value:
+            drawing.add(Rect(0, y, max((value / peak) * track_width, 1.5), 6.5,
+                             fillColor=color, strokeColor=None))
+        drawing.add(String(width, y + 1, str(value), textAnchor="end",
+                           fontName="Helvetica-Bold", fontSize=7.2,
+                           fillColor=SLATE_900 if value else SLATE_300))
+    return drawing
 
 
 def _bar_chart(rows: List[Any], width: float, label_width: float = BAR_LABEL_WIDTH,
@@ -322,13 +348,27 @@ def _safe(value: Any) -> str:
 
 
 def _display_timestamp(value: Optional[str]) -> str:
+    """The scan time in the reader's local zone, with the offset stated.
+
+    Timestamps are recorded in UTC. Printing that as if it were local put an
+    afternoon scan on the next calendar day for anyone west of Greenwich.
+    """
+    parsed = None
     if value:
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            return parsed.strftime("%B %d, %Y at %H:%M")
         except (TypeError, ValueError):
-            pass
-    return datetime.now().strftime("%B %d, %Y at %H:%M")
+            parsed = None
+    if parsed is None:
+        parsed = datetime.now(timezone.utc)
+    elif parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    local = parsed.astimezone()
+    offset = local.utcoffset() or timedelta(0)
+    minutes = int(offset.total_seconds() // 60)
+    sign = "+" if minutes >= 0 else "-"
+    zone = "UTC" if minutes == 0 else f"UTC{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+    return f"{local:%B} {local.day}, {local.year} at {local:%H:%M} ({zone})"
 
 
 def _severity_counts(findings: Iterable[Dict[str, Any]]) -> Dict[str, int]:
@@ -641,10 +681,12 @@ class PDFReportGenerator:
             Spacer(1, 5 * mm),
             self._executive_overview(counts, themes, clause_titles, findings),
             Spacer(1, 5 * mm),
+            # Above the actions, not after them: as the last item it spilled
+            # onto a page of its own.
+            self._change_summary(audit_meta),
+            Spacer(1, 4 * mm),
             Paragraph("Management actions", self.styles["h2"]),
             self._management_actions(findings),
-            Spacer(1, 4 * mm),
-            self._change_summary(audit_meta),
         ])
 
         story.append(PageBreak())
@@ -1067,9 +1109,8 @@ class PDFReportGenerator:
         for theme in themes:
             name = titles.get(_clean(theme["name"]), _clean(theme["name"]))
             rows.append((name, int(theme["count"]), CYAN_DARK))
-        # Clause titles need most of the panel: the bars only ever compare a
-        # handful of small counts, so the label is the informative part.
-        return _bar_chart(rows, width, label_width=width * 0.55)
+        # Clause titles are the informative part, so they get a full line each.
+        return _stacked_bar_chart(rows, width)
 
     def _severity_compact(self, counts: Dict[str, int]) -> Table:
         rows = []
@@ -1103,7 +1144,7 @@ class PDFReportGenerator:
             Paragraph("OWNER", self.styles["table_head"]),
             Paragraph("DUE / STATUS", self.styles["table_head"]),
         ]]
-        for index, finding in enumerate(findings[:5], 1):
+        for index, finding in enumerate(findings[:4], 1):
             finding_id = _clean(finding.get("finding_id")) or f"F-{index:03d}"
             treatment = _clean(
                 finding.get("treatment")
