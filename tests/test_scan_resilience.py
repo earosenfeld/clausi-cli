@@ -1182,3 +1182,38 @@ def test_large_local_agent_run_asks_first(tmp_path, monkeypatch):
         "scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache", "-y"])
     assert skipped.exit_code == 0, skipped.output
     assert "calls on your plan" not in skipped.output
+
+
+def test_open_report_finds_what_a_scan_actually_writes(tmp_path, monkeypatch):
+    """It searched clausi/<reg>/latest/REMEDIATION.md, which no scan writes any more."""
+    from clausi.tui import interactive
+
+    monkeypatch.setattr("clausi.utils.config.load_config", lambda: {})
+    mode = interactive.ClausInteractiveTUI()
+    assert mode.find_remediation_files(str(tmp_path)) == []
+
+    single = tmp_path / "clausi" / "reports"
+    single.mkdir(parents=True)
+    (single / "findings.md").write_text("x")
+    (single / "report.pdf").write_bytes(b"%PDF")
+    assert mode.find_remediation_files(str(tmp_path)) == [single / "report.pdf"]
+
+    (single / "report.pdf").unlink()
+    (single / "findings.md").unlink()
+    for reg in ("EU-AIA", "GDPR"):
+        (single / reg).mkdir()
+        (single / reg / "report.pdf").write_bytes(b"%PDF")
+    assert [p.parent.name for p in mode.find_remediation_files(str(tmp_path))] == ["EU-AIA", "GDPR"]
+
+
+def test_interactive_runs_commands_with_this_python(monkeypatch):
+    import subprocess
+    import sys
+
+    from clausi.tui import interactive
+
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv: calls.append(argv) or subprocess.CompletedProcess(argv, 2))
+    assert interactive.run_clausi(["scan", "C:/my dir/a&b", "-r", "EU-AIA"]) == 2
+    assert calls == [[sys.executable, "-m", "clausi", "scan", "C:/my dir/a&b", "-r", "EU-AIA"]]
+    assert interactive.show_command(["scan", "my dir"]) == "clausi scan 'my dir'"

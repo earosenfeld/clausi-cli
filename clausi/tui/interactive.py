@@ -1,6 +1,7 @@
 """Simple interactive mode for Clausi CLI - numbered menu like Claude Code planning."""
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from rich.console import Console
@@ -73,6 +74,22 @@ def open_native_file_dialog() -> str | None:
         console.print("[dim]Falling back to terminal browser...[/dim]")
         return None
 
+def run_clausi(args) -> int:
+    """Run a clausi command with this same Python and return its exit code.
+
+    Shelling out to a bare "clausi" needed the entry point on PATH (it is not,
+    in an unactivated venv) and a shell-quoted command line (a path with a
+    quote or "&" broke it). An argument list run by sys.executable needs neither.
+    """
+    return subprocess.run([sys.executable, "-m", "clausi", *args]).returncode
+
+
+def show_command(args) -> str:
+    """The equivalent command a user could type, for the "Running:" line."""
+    import shlex
+    return "clausi " + " ".join(shlex.quote(str(a)) for a in args)
+
+
 # Custom style for questionary prompts
 custom_style = Style([
     ('qmark', 'fg:cyan bold'),
@@ -89,7 +106,7 @@ class ClausInteractiveTUI:
 
     def __init__(self):
         self.running = True
-        self.last_scan_path = None  # Track last scanned project for remediation
+        self.last_scan_path = None  # Last scanned project, offered when opening a report
 
     def run(self):
         """Run the interactive session."""
@@ -107,19 +124,19 @@ class ClausInteractiveTUI:
                 self.scan_wizard()
             elif choice == "Generate documentation":
                 self.docs_wizard()
-            elif choice == "View remediation guide":
+            elif choice == "Open the latest report":
                 self.view_remediation_guide()
             elif choice == "View configuration":
-                os.system("clausi config show")
+                run_clausi(["config", "show"])
                 console.print()
             elif choice == "List available AI models":
-                os.system("clausi models list")
+                run_clausi(["models", "list"])
                 console.print()
             elif choice == "Run setup wizard":
-                os.system("clausi setup")
+                run_clausi(["setup"])
                 console.print()
             elif choice == "Show help":
-                os.system("clausi --help")
+                run_clausi(["--help"])
                 console.print()
             elif choice == "Exit Clausi":
                 console.print("\n[dim]Goodbye![/dim]\n")
@@ -130,7 +147,7 @@ class ClausInteractiveTUI:
         choices = [
             questionary.Choice("Scan a project for compliance", shortcut_key="1"),
             questionary.Choice("Generate documentation", shortcut_key="2"),
-            questionary.Choice("View remediation guide", shortcut_key="3"),
+            questionary.Choice("Open the latest report", shortcut_key="3"),
             questionary.Choice("View configuration", shortcut_key="4"),
             questionary.Choice("List available AI models", shortcut_key="5"),
             questionary.Choice("Run setup wizard", shortcut_key="6"),
@@ -147,32 +164,33 @@ class ClausInteractiveTUI:
         return result if result else None
 
     def find_remediation_files(self, project_path: str = None) -> list[Path]:
-        """Find all REMEDIATION.md files in a project's clausi output folder.
+        """The latest report for each regulation scanned in a project.
 
-        Returns list of paths to remediation files found.
+        A scan writes into <project>/clausi/reports (or the configured
+        report.output_dir), nested one folder per regulation when it covered
+        several. Prefers report.pdf, else findings.md. The old lookup searched
+        clausi/<reg>/latest/REMEDIATION.md, a layout the CLI stopped writing,
+        so it never found anything after a scan.
         """
-        remediation_files = []
+        from clausi.utils import config as config_module
 
-        if project_path:
-            search_path = Path(project_path)
-        else:
-            search_path = Path.cwd()
-
-        clausi_dir = search_path / "clausi"
-
-        if not clausi_dir.exists():
+        project = Path(project_path) if project_path else Path.cwd()
+        configured = ((config_module.load_config() or {}).get("report") or {}).get("output_dir")
+        reports_dir = Path(configured or "clausi/reports")
+        if not reports_dir.is_absolute():
+            reports_dir = project / reports_dir
+        if not reports_dir.is_dir():
             return []
 
-        # Search for REMEDIATION.md in all regulation folders
-        for reg_dir in clausi_dir.iterdir():
-            if reg_dir.is_dir():
-                latest_dir = reg_dir / "latest"
-                if latest_dir.exists():
-                    remediation_file = latest_dir / "REMEDIATION.md"
-                    if remediation_file.exists():
-                        remediation_files.append(remediation_file)
+        def best(folder: Path):
+            for name in ("report.pdf", "findings.md"):
+                if (folder / name).is_file():
+                    return folder / name
+            return None
 
-        return remediation_files
+        found = [best(reports_dir)]
+        found += [best(sub) for sub in sorted(reports_dir.iterdir()) if sub.is_dir()]
+        return [f for f in found if f is not None]
 
     def open_file(self, file_path: Path):
         """Open a file in the default system application."""
@@ -180,20 +198,20 @@ class ClausInteractiveTUI:
             if sys.platform == 'win32':
                 os.startfile(str(file_path))
             elif sys.platform == 'darwin':
-                os.system(f'open "{file_path}"')
+                subprocess.run(["open", str(file_path)])
             else:
-                os.system(f'xdg-open "{file_path}"')
+                subprocess.run(["xdg-open", str(file_path)])
             console.print(f"[green]{emoji('check')}[/green] Opened: {file_path}")
         except Exception as e:
             console.print(f"[red]Error opening file: {e}[/red]")
             console.print(f"[dim]File location: {file_path}[/dim]")
 
     def view_remediation_guide(self, project_path: str = None):
-        """View remediation guide for a project.
+        """Open the latest scan report for a project.
 
         If project_path is provided, looks there. Otherwise prompts user.
         """
-        console.print("\n[bold cyan]View Remediation Guide[/bold cyan]\n")
+        console.print("\n[bold cyan]Open Latest Report[/bold cyan]\n")
 
         # If no project path, ask user to select
         if not project_path:
@@ -216,8 +234,8 @@ class ClausInteractiveTUI:
         remediation_files = self.find_remediation_files(project_path)
 
         if not remediation_files:
-            console.print("[yellow]No remediation guides found.[/yellow]")
-            console.print("[dim]Run a compliance scan first to generate remediation guidance.[/dim]\n")
+            console.print("[yellow]No reports found for this project.[/yellow]")
+            console.print("[dim]Run a compliance scan first.[/dim]\n")
             return
 
         # If multiple files, let user choose
@@ -235,8 +253,8 @@ class ClausInteractiveTUI:
             file_mapping = {}
             num = 1
             for f in remediation_files:
-                # Extract regulation name from path (e.g., clausi/eu-aia/latest/REMEDIATION.md -> eu-aia)
-                reg_name = f.parent.parent.name.upper()
+                # reports/<REG>/report.pdf -> REG; a single-regulation report sits in reports/
+                reg_name = "Report" if f.parent.name == "reports" else f.parent.name.upper()
                 choices.append(make_choice(reg_name, num))
                 file_mapping[reg_name] = f
                 num += 1
@@ -244,7 +262,7 @@ class ClausInteractiveTUI:
             choices.append(make_choice("Cancel", num + 1))
 
             choice = questionary.select(
-                "Multiple remediation guides found. Select one:",
+                "Reports for several regulations. Open which?",
                 choices=choices,
                 qmark="",
                 pointer="→",
@@ -456,9 +474,9 @@ class ClausInteractiveTUI:
                 if sys.platform == 'win32':
                     os.startfile(str(file_path))
                 elif sys.platform == 'darwin':
-                    os.system(f'open "{file_path}"')
+                    subprocess.run(["open", str(file_path)])
                 else:
-                    os.system(f'xdg-open "{file_path}"')
+                    subprocess.run(["xdg-open", str(file_path)])
 
             return reg_code
 
@@ -758,66 +776,37 @@ class ClausInteractiveTUI:
             preset_flag = "--preset high-priority"
 
         # Build and run command
-        cmd_parts = ["clausi", "scan"]
-
-        # Quote path if it contains spaces
-        if " " in path:
-            cmd_parts.append(f'"{path}"')
-        else:
-            cmd_parts.append(path)
-
-        cmd_parts.extend(reg_flags.split())
+        args = ["scan", path, *reg_flags.split()]
         if provider_flag:
-            cmd_parts.extend(provider_flag.split())
+            args += provider_flag.split()
         if preset_flag:
-            cmd_parts.extend(preset_flag.split())
-        cmd_parts.append("--open-findings")
+            args += preset_flag.split()
+        args.append("--open-findings")
 
-        cmd = " ".join(cmd_parts)
+        console.print(f"\n[dim]Running: {show_command(args)}[/dim]\n", highlight=False)
+        exit_code = run_clausi(args)
 
-        console.print(f"\n[dim]Running: {cmd}[/dim]\n")
-        exit_code = os.system(cmd)
-
-        # Track the scanned path for remediation feature
         abs_path = str(Path(path).resolve())
         self.last_scan_path = abs_path
 
-        # Handle different exit codes
-        # Exit code 0 = success, 2 = payment required (insufficient balance), other = error
+        # 0 = complete (1 only with --fail-on, which the wizard never passes);
+        # 2 = the scan did not complete - the reason is printed above.
         if exit_code == 0:
-            # Scan completed successfully - offer to view remediation guide
-            remediation_files = self.find_remediation_files(abs_path)
-            if remediation_files:
+            reports = self.find_remediation_files(abs_path)
+            if reports:
                 console.print()
-                view_remediation = questionary.confirm(
-                    "View remediation guide with fix suggestions?",
-                    default=True
-                ).ask()
-                if view_remediation:
+                if questionary.confirm("Open the report now?", default=True).ask():
                     self.view_remediation_guide(abs_path)
-            else:
-                console.print("[dim]No remediation guide generated for this scan.[/dim]")
-        elif exit_code == 512:  # os.system returns exit_code * 256, so 2 * 256 = 512
-            # Payment required - prompt to rescan after adding funds
-            console.print()
-            rescan = questionary.confirm(
-                "Re-run scan after adding funds?",
-                default=True
-            ).ask()
-            if rescan:
-                console.print("\n[dim]Waiting 5 seconds for payment to process...[/dim]")
-                import time
-                time.sleep(5)
-                console.print(f"\n[dim]Re-running: {cmd}[/dim]\n")
-                os.system(cmd)
-        # For other exit codes (errors), don't prompt anything
+        elif exit_code == 2:
+            console.print("\n[yellow]The scan did not complete; see the messages above. "
+                          "Any reports written are partial.[/yellow]")
 
         console.print()
 
     def docs_wizard(self):
         """Interactive documentation generation wizard (runs on the user's own AI)."""
         console.print("\n[bold cyan]Documentation Generator[/bold cyan]\n")
-        console.print("[dim]Generate AI-powered documentation for your project, fully locally.[/dim]\n")
+        console.print("[dim]Generate AI-powered documentation for your project with your own AI.[/dim]\n")
 
         path = self.select_path()
 
@@ -840,19 +829,9 @@ class ClausInteractiveTUI:
         provider_flag = f"--{provider}"
 
         # Build and run command
-        cmd_parts = ["clausi", "docs", "generate"]
-
-        if " " in path:
-            cmd_parts.append(f'"{path}"')
-        else:
-            cmd_parts.append(path)
-
-        cmd_parts.append(provider_flag)
-
-        cmd = " ".join(cmd_parts)
-
-        console.print(f"\n[dim]Running: {cmd}[/dim]\n")
-        exit_code = os.system(cmd)
+        args = ["docs", "generate", path, provider_flag]
+        console.print(f"\n[dim]Running: {show_command(args)}[/dim]\n", highlight=False)
+        exit_code = run_clausi(args)
 
         if exit_code == 0:
             abs_path = Path(path).resolve()
@@ -872,9 +851,9 @@ class ClausInteractiveTUI:
                         if sys.platform == 'win32':
                             os.startfile(str(docs_dir))
                         elif sys.platform == 'darwin':
-                            os.system(f'open "{docs_dir}"')
+                            subprocess.run(["open", str(docs_dir)])
                         else:
-                            os.system(f'xdg-open "{docs_dir}"')
+                            subprocess.run(["xdg-open", str(docs_dir)])
 
         console.print()
 
