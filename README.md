@@ -6,7 +6,7 @@
 
 **Python:** 3.8+ | **License:** MIT
 
-## Your code never leaves your machine to reach Clausi
+## Your code never goes to Clausi
 
 Clausi runs entirely on your machine: file discovery, clause matching,
 caching, and report generation all happen locally. There is no Clausi
@@ -32,6 +32,14 @@ new DPA, a data-residency assessment, and legal sign-off before anyone on
 your team can run a scan. Because Clausi has no backend in the scan path,
 none of that applies to Clausi itself - the only third party in scope is
 the AI provider you already use.
+
+**What a scan is, and isn't:** an automated first pass that reads your code
+clause by clause and flags potential gaps, each with the file and lines to
+check and a suggested fix. A person still needs to review every finding: it
+can be wrong or miss context outside the code. It is not legal advice, an
+audit or a certification, and a scan with no findings does not prove
+compliance. Model output also varies run to run, so one pass is a sample;
+`--passes 3` shows how often each finding recurs.
 
 ---
 
@@ -118,15 +126,15 @@ Clausi - AI Compliance Auditing
 **Scan Wizard Steps:**
 
 1. **Select project location** - current directory, file explorer, or manual path
-2. **Choose AI provider** - Claude (Anthropic key) or OpenAI (OpenAI key)
-3. **Select model** - e.g. claude-opus-5, gpt-6.1-sol
+2. **Choose which AI runs it** - Claude Code or Codex if installed (no key), or Claude / OpenAI with your API key
+3. **Select model** (API-key routes only) - e.g. claude-opus-5, gpt-6.1-sol
 4. **Choose regulations** - one, several, or a custom regulation
 5. **Select preset** (optional) - all clauses, critical-only, or high-priority
 
 After configuration, the wizard shows the equivalent CLI command and runs the scan.
 
-`clausi docs generate` (AI-powered docs generation) also runs fully locally,
-BYOK - see [Direct Commands](#direct-commands).
+`clausi docs generate` (AI-powered docs generation) runs the same way, on your
+own AI - see [Direct Commands](#direct-commands).
 
 ---
 
@@ -474,9 +482,9 @@ clausi --help       Show help
 | Command | Description |
 |---------|-------------|
 | `clausi` | Launch interactive mode |
-| `clausi scan PATH` | Run compliance scan (local, BYOK) |
-| `clausi docs generate PATH` | Generate documentation (local, BYOK) |
-| `clausi setup` | First-time setup wizard |
+| `clausi scan PATH` | Run a compliance scan on your own AI |
+| `clausi docs generate PATH` | Generate documentation on your own AI |
+| `clausi setup` | Choose which of your AIs runs scans; save defaults |
 | `clausi config show` | Display configuration |
 | `clausi config edit` | Edit configuration |
 | `clausi models list` | List available AI models |
