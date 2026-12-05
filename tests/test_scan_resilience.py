@@ -1484,3 +1484,15 @@ def test_changed_since_scans_only_what_changed(tmp_path, monkeypatch):
         "scan", str(project), "-r", "EU-AIA", "--claude-code", "--changed-since", "no-such-ref"])
     assert bad.exit_code == 2
     assert "fetch-depth: 0" in bad.output
+
+
+@pytest.mark.parametrize("findings,level", [
+    ([{"clause_id": "A", "severity": "critical"}], "not_ready"),
+    ([{"clause_id": c, "severity": "high"} for c in ("A", "B", "C")], "not_ready"),
+    ([{"clause_id": "A", "severity": "high"}] * 5, "partial"),   # one clause, many lines
+    ([{"clause_id": "A", "severity": "medium"}], "ready"),
+])
+def test_material_gaps_do_not_hinge_on_one_critical(findings, level):
+    from clausi.core.markdown_report import _calculate_audit_readiness
+
+    assert _calculate_audit_readiness(findings)["level"] == level

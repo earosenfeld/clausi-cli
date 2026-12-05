@@ -445,10 +445,14 @@ def _status_copy(readiness: Dict[str, Any]) -> Dict[str, str]:
     if readiness["level"] == "not_ready":
         return {
             "label": "MATERIAL GAPS DETECTED",
-            "title": "Hold formal review until critical findings are triaged",
+            "title": "Hold formal review until these findings are triaged",
             "body": (
-                f"{readiness['blocking_count']} critical finding(s) require an owner, "
+                f"{readiness['critical_count']} critical finding(s) require an owner, "
                 "a treatment decision, and retained verification evidence."
+                if readiness["critical_count"] else
+                f"{readiness['high_count']} high-severity finding(s) across "
+                f"{readiness.get('high_clause_count', 0)} clauses require an owner, a treatment "
+                "decision, and retained verification evidence."
             ),
             "color": "red",
         }
@@ -956,7 +960,7 @@ class PDFReportGenerator:
         for value, label in (
             (files, "FILES SCANNED"),
             (total, "FINDINGS"),
-            (readiness["blocking_count"], "CRITICAL"),
+            (readiness["critical_count"], "CRITICAL"),
         ):
             data.append([
                 Paragraph(f"<b>{value}</b>", self.styles["metric_value"]),

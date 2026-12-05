@@ -33,8 +33,22 @@ def _calculate_audit_readiness(findings: List[Dict[str, Any]]) -> Dict[str, Any]
     real = _real_findings(findings)
     critical = sum(1 for f in real if f.get("severity") == "critical")
     high = sum(1 for f in real if f.get("severity") == "high")
-    level = "not_ready" if critical else ("partial" if high else "ready")
-    return {"level": level, "critical_count": critical, "high_count": high, "blocking_count": critical}
+    high_clauses = len({f.get("clause_id") for f in real if f.get("severity") == "high"})
+    # Material gaps: any critical finding, or high-severity gaps across several
+    # clauses. Keying the verdict on criticals alone let it flip on one
+    # finding's severity - the least stable thing a model produces - so a
+    # project with no oversight, logging or explanations could read as
+    # "proceed with a plan" just because none of those was rated critical.
+    material = critical > 0 or high_clauses >= MATERIAL_HIGH_CLAUSES
+    level = "not_ready" if material else ("partial" if high else "ready")
+    # Blocking = the findings that drove the verdict: the criticals, or when
+    # there are none, the high findings that made the gaps material.
+    blocking = critical if critical else (high if material else 0)
+    return {"level": level, "critical_count": critical, "high_count": high,
+            "high_clause_count": high_clauses, "blocking_count": blocking}
+
+
+MATERIAL_HIGH_CLAUSES = 3
 
 
 def _calculate_remediation_effort(findings: List[Dict[str, Any]]) -> str:
