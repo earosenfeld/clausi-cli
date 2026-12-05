@@ -1066,7 +1066,14 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         console.print(f"\n{lead('search')}Scanning against [bold]{reg_data['name']}[/bold]...")
 
         try:
-            with console.status(f"Analyzing {len(files)} file(s)..."):
+            with console.status(f"Analyzing {_plural(len(files))}...") as status:
+                # A local-agent scan of a few files takes minutes; a spinner
+                # with no count reads as a hang.
+                from rich.markup import escape
+
+                def _progress(done, total, file_path, _status=status):
+                    _status.update(f"Analyzed {done} of {_plural(total)}  [dim](last: {escape(str(file_path))})[/dim]")
+
                 result = compliance_analyzer.run_scan(
                     files=files,
                     regulation=reg_data["name"],
@@ -1079,6 +1086,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                     budget=budget,
                     max_file_chars=max_file_chars,
                     passes=passes,
+                    on_progress=_progress,
                 )
         except Exception as e:  # noqa: BLE001
             # One regulation failing must not discard the regulations that
