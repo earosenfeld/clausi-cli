@@ -9,15 +9,6 @@ from typing import Any, Dict, List, Optional
 
 from clausi import __version__ as REPORT_VERSION
 
-RISK_THEME_LABELS = {
-    "EUAIA-6": "Risk Classification", "EUAIA-9": "Risk Management",
-    "EUAIA-10": "Data Governance", "EUAIA-11": "Technical Documentation",
-    "EUAIA-12": "Record Keeping", "EUAIA-13": "Transparency",
-    "EUAIA-14": "Human Oversight", "EUAIA-15": "Accuracy & Robustness",
-    "GDPR-5": "Data Processing Principles", "GDPR-6": "Lawfulness of Processing",
-    "GDPR-7": "Consent", "GDPR-12": "Transparent Information",
-    "GDPR-32": "Security of Processing", "ISO42001": "AI Management System",
-}
 
 SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "warning": 2, "low": 3, "info": 4}
 CERTAINTY_RANK = {"High": 0, "Medium": 1, "Low": 2}
@@ -57,18 +48,25 @@ def _calculate_remediation_effort(findings: List[Dict[str, Any]]) -> str:
     return "Minimal"
 
 
-def _calculate_top_risk_themes(findings: List[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:
+def _calculate_top_risk_themes(findings: List[Dict[str, Any]], limit: int = 3,
+                               clause_titles: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """Clauses with the most findings, named by the regulation pack's own title.
+
+    Grouped by the whole clause ID: splitting at "." merged HIPAA's
+    "Security-Rule-164.308" and "-164.316" into one theme, and the old label map
+    used IDs ("EUAIA-14") that no pack defines, so every theme fell back to a
+    bare ID like "Article-14"."""
+    clause_titles = clause_titles or {}
     real = _real_findings(findings)
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for f in real:
-        prefix = f.get("clause_id", "").split(".")[0]
-        groups.setdefault(prefix, []).append(f)
+        groups.setdefault(f.get("clause_id", "") or "Unspecified", []).append(f)
 
     themes = []
     for prefix, group in groups.items():
         high_or_critical = sum(1 for f in group if f.get("severity") in ("critical", "high"))
         themes.append({
-            "name": RISK_THEME_LABELS.get(prefix, prefix),
+            "name": clause_titles.get(prefix) or prefix,
             "count": len(group),
             "high_or_critical_count": high_or_critical,
             "severity": "high" if high_or_critical else "medium",
@@ -132,7 +130,8 @@ class MarkdownGenerator:
         output_dir.mkdir(parents=True, exist_ok=True)
 
         paths = {}
-        findings_md = self.generate_findings_md(findings, project_name, regulation, audit_meta, files_scanned)
+        findings_md = self.generate_findings_md(findings, project_name, regulation, audit_meta,
+                                                files_scanned, all_clauses=all_clauses)
         (output_dir / "findings.md").write_text(findings_md, encoding="utf-8")
         paths["findings"] = str(output_dir / "findings.md")
 
@@ -221,11 +220,13 @@ class MarkdownGenerator:
         lines.append("")
         return lines
 
-    def generate_findings_md(self, findings, project_name, regulation, audit_meta, files_scanned=0) -> str:
+    def generate_findings_md(self, findings, project_name, regulation, audit_meta, files_scanned=0,
+                             all_clauses=None) -> str:
         real = _real_findings(findings)
         readiness = _calculate_audit_readiness(findings)
         effort = _calculate_remediation_effort(findings)
-        themes = _calculate_top_risk_themes(findings)
+        titles = {c.get("id", ""): c.get("title", "") for c in (all_clauses or [])}
+        themes = _calculate_top_risk_themes(findings, clause_titles=titles)
         priority_items = _get_priority_remediation_items(findings)
 
         readiness_labels = {"ready": "READY", "partial": "PARTIALLY READY", "not_ready": "NOT READY"}

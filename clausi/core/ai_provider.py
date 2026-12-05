@@ -32,7 +32,7 @@ Respond with a JSON object in this exact format:
 {{
   "findings": [
     {{
-      "clause_id": "EUAIA-3.1",
+      "clause_id": "<an ID from the clause list above>",
       "clause_text": "Brief clause description",
       "violation": "Description of the violation",
       "severity": "critical|high|medium|low",
@@ -56,7 +56,7 @@ Respond with a JSON object in this exact format:
   ],
   "not_assessed": [
     {{
-      "clause_id": "EUAIA-3.2",
+      "clause_id": "<an ID from the clause list above>",
       "reason": "not_applicable|not_observable_in_code|insufficient_context",
       "explanation": "Why this clause could not be judged from this file"
     }}
@@ -64,6 +64,7 @@ Respond with a JSON object in this exact format:
 }}
 
 Rules:
+- clause_id must be one of the IDs in the clause list above, copied exactly
 - Only include actual violations, not potential issues
 - A clause you cannot judge from this file belongs in not_assessed, never in findings
 - Use not_assessed rather than silence: an omitted clause is read as "compliant",

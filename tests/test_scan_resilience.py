@@ -889,3 +889,45 @@ def test_windows_emoji_follow_the_terminal_not_the_platform(monkeypatch):
     monkeypatch.setattr(emoji_module.sys, "stdout",
                         io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
     assert emoji_module.supports_emoji() is False, "a non-UTF stream cannot encode them"
+
+
+# --- effort bumping ---------------------------------------------------------
+
+
+def test_governance_clauses_exist_in_the_bundled_packs():
+    """The list once named IDs like "EUAIA-9" that no pack defines, so it never fired."""
+    import yaml
+
+    packs_dir = Path(compliance_analyzer.__file__).parent.parent / "data" / "regulations"
+    packs = {}
+    for path in packs_dir.glob("*.yml"):
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        packs[data["name"]] = {c["id"] for c in data["clauses"]}
+    for name, clause_ids in compliance_analyzer.ARCHITECTURE_GOVERNANCE_CLAUSES.items():
+        real = packs[name]
+        assert set(clause_ids) <= real, (name, set(clause_ids) - real)
+
+
+def test_governance_clause_bumps_effort_only_in_its_own_regulation():
+    def finding():
+        return {"clause_id": "Article-14", "remediation_complexity": "Low"}
+
+    bumped = compliance_analyzer.apply_effort_bumping([finding()], "EU AI Act")[0]
+    assert bumped["remediation_complexity"] == "Medium" and bumped["effort_bumped"]
+    # GDPR has no governance-level Article-14 in the list.
+    assert compliance_analyzer.apply_effort_bumping([finding()], "GDPR")[0]["remediation_complexity"] == "Low"
+
+
+def test_risk_themes_use_clause_titles_and_keep_dotted_ids_apart():
+    from clausi.core.markdown_report import _calculate_top_risk_themes
+
+    findings = [
+        {"clause_id": "Security-Rule-164.308", "severity": "high"},
+        {"clause_id": "Security-Rule-164.308", "severity": "medium"},
+        {"clause_id": "Security-Rule-164.316", "severity": "high"},
+    ]
+    titles = {"Security-Rule-164.308": "Administrative Safeguards"}
+    themes = _calculate_top_risk_themes(findings, clause_titles=titles)
+
+    assert [t["name"] for t in themes] == ["Administrative Safeguards", "Security-Rule-164.316"]
+    assert themes[0]["count"] == 2

@@ -4,7 +4,7 @@ with on-disk caching, and post-processes findings for report generation.
 
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from clausi.core.ai_provider import (
     EST_OUTPUT_TOKENS_PER_CALL,
@@ -71,15 +71,19 @@ def normalize_severity(raw: Any) -> str:
     return value if value in SEVERITY_ORDER else UNKNOWN_SEVERITY
 
 
-# Clause-prefix families treated as architecture/governance-level - findings
-# against them get their remediation effort bumped up (never down).
-ARCHITECTURE_GOVERNANCE_CLAUSES = (
-    "EUAIA-9", "EUAIA-10", "EUAIA-12", "EUAIA-14",
-    "GDPR-25", "GDPR-32", "GDPR-35",
-    "ISO42001-4", "ISO42001-5", "ISO42001-6",
-    "HIPAA-164.308", "HIPAA-164.316",
-    "SOC2-CC6", "SOC2-CC7",
-)
+# Clauses treated as architecture/governance-level - findings against them
+# get their remediation effort bumped up (never down). Keyed by regulation name
+# because clause IDs repeat across packs (EU AI Act and GDPR both have an
+# "Article-15"). IDs must match `id:` in data/regulations/*.yml exactly: until
+# 2026-12-04 this list used IDs like "EUAIA-9" that never existed, so it never
+# matched anything.
+ARCHITECTURE_GOVERNANCE_CLAUSES: Dict[str, Tuple[str, ...]] = {
+    "EU AI Act": ("Article-9", "Article-10", "Article-12", "Article-14"),
+    "GDPR": ("Article-25", "Article-32", "Article-35"),
+    "ISO/IEC 42001:2023": ("Clause-4", "Clause-5", "Clause-6"),
+    "HIPAA": ("Security-Rule-164.308", "Security-Rule-164.316"),
+    "SOC 2": ("CC6-Logical-Access", "CC7-System-Operations"),
+}
 
 EFFORT_BUMP_KEYWORDS = (
     "risk management system", "policy program", "data retention program",
@@ -148,7 +152,8 @@ def _remap_finding(raw: Dict[str, Any], file_path: str) -> Dict[str, Any]:
     }
 
 
-def apply_effort_bumping(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def apply_effort_bumping(findings: List[Dict[str, Any]],
+                         regulation: str = "") -> List[Dict[str, Any]]:
     """Escalate remediation_complexity for findings that look architecturally significant."""
     counts_by_clause: Dict[str, int] = {}
     for f in findings:
@@ -165,7 +170,7 @@ def apply_effort_bumping(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]
         should_bump = False
         if counts_by_clause.get(clause_id, 0) > 3:
             should_bump = True
-        if any(clause_id.startswith(prefix) for prefix in ARCHITECTURE_GOVERNANCE_CLAUSES):
+        if clause_id in ARCHITECTURE_GOVERNANCE_CLAUSES.get(regulation, ()):
             should_bump = True
         text = f"{f.get('explanation', '')} {f.get('statement', '')}".lower()
         if any(keyword in text for keyword in EFFORT_BUMP_KEYWORDS):
@@ -581,7 +586,7 @@ def run_scan(files: List[Dict[str, Any]], regulation: str, clauses: List[Dict[st
                 on_progress(completed, len(files), file_data["path"])
 
     try:
-        all_findings = apply_effort_bumping(all_findings)
+        all_findings = apply_effort_bumping(all_findings, regulation)
     except Exception as e:  # noqa: BLE001
         # Effort bumping is an enhancement, not the result. Losing it is a
         # degraded report; raising here would lose the report entirely.

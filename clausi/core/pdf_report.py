@@ -599,7 +599,7 @@ class PDFReportGenerator:
         story: List[Any] = []
         counts = _severity_counts(findings)
         total = len(findings)
-        themes = _calculate_top_risk_themes(findings)
+        themes = _calculate_top_risk_themes(findings, clause_titles=clause_titles)
         material = counts["critical"] + counts["high"]
         clauses_with_gaps = len({
             _clean(finding.get("clause_id"))

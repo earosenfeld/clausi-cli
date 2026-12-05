@@ -779,7 +779,7 @@ def list_models():
 @click.option("--claude-code", is_flag=True, help="Use your local Claude Code CLI - no API key needed")
 @click.option("--codex", is_flag=True, help="Use your local Codex CLI - no API key needed")
 @click.option("--select-clauses", is_flag=True, help="Interactively select clauses to scan")
-@click.option("--include", "include_clauses", multiple=True, help="Include specific clauses (can be given multiple times, e.g. --include EUAIA-3.1)")
+@click.option("--include", "include_clauses", multiple=True, help="Include specific clauses (can be given multiple times, e.g. --include Article-14)")
 @click.option("--exclude", "exclude_clauses", multiple=True, help="Exclude specific clauses (can be given multiple times)")
 @click.option("--preset", type=str, help="Use predefined clause preset (e.g., critical-only, high-priority)")
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
@@ -1189,7 +1189,8 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         pass
 
     display_cache = show_cache_stats if show_cache_stats is not None else (cfg.get("ui", {}).get("show_cache_stats", True) if cfg else True)
-    if display_cache:
+    # With the cache off there is nothing to report; a "0 / 0" table reads as broken.
+    if display_cache and cache.enabled:
         from clausi.utils.output import display_cache_statistics
         stats = cache.stats()
         stats["cost_saved"] = 0.0  # exact $ saved is provider/model-dependent; hit-rate is the useful signal
