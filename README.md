@@ -224,7 +224,9 @@ Clausi also writes `scan_snapshot.json` beside the reports and maintains
 `.clausi/remediation.yml` in the scanned project. Finding IDs remain stable
 across report ordering, customer-entered workflow fields survive rescans, and
 the next report classifies findings as new, changed, unchanged, reopened, or
-no longer detected.
+no longer detected. A finding keeps its ID when only its line numbers move, and
+counts as changed only when its severity or risk band moves; model wording
+varies from run to run and is not a change.
 
 PDF and register generation run locally alongside the scan; they do not use a browser,
 Clausi server, or third-party rendering service.
