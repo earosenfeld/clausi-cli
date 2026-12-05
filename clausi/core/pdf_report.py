@@ -284,6 +284,29 @@ def _clean(value: Any) -> str:
     return text
 
 
+def _wrap_token(text: Any, width: float, font: str = "Helvetica", size: float = 7.5) -> str:
+    """Escape `text` and wrap it at hyphens only, to fit `width` points.
+
+    ReportLab wraps on spaces and otherwise splits a long word anywhere, so IDs
+    such as "Breach-Notification-164.404" came out as "Breach-Notif / ication-164.".
+    Breaking after a hyphen keeps every piece readable. A single piece wider
+    than the cell is left whole.
+    """
+    raw = _clean(text)
+    if not raw or stringWidth(raw, font, size) <= width:
+        return _safe(raw)
+    pieces = [p + "-" for p in raw.split("-")[:-1]] + [raw.split("-")[-1]]
+    lines, current = [], ""
+    for piece in pieces:
+        if current and stringWidth(current + piece, font, size) > width:
+            lines.append(current)
+            current = piece
+        else:
+            current += piece
+    lines.append(current)
+    return "<br/>".join(_safe(line) for line in lines)
+
+
 def _break_finding_id(finding_id: str) -> str:
     """Break a finding ID at its last hyphen instead of mid-token.
 
@@ -1577,9 +1600,9 @@ class PDFReportGenerator:
             risk_label = _clean(finding.get("risk_rating")) or "Not scored"
             change = _clean(finding.get("change_status")) or "new"
             data.append([
-                Paragraph(f'<link href="#{_safe(finding_id)}" color="{CYAN_DARK.hexval()}">{_break_finding_id(finding_id)}</link>', self.styles["table_cell"]),
+                Paragraph(f'<link href="#{_safe(finding_id)}" color="{CYAN_DARK.hexval()}">{_wrap_token(finding_id, 34 * mm - 14)}</link>', self.styles["table_cell"]),
                 Paragraph(f"<b>{_safe(severity)}</b><br/>{_safe(risk_label)}{f' / {risk_score}' if risk_score else ''}<br/>{_safe(change.title())}", self.styles["small"]),
-                Paragraph(f"<b>{_safe(clause)}</b><br/>{_safe(title)}", self.styles["table_cell"]),
+                Paragraph(f"<b>{_wrap_token(clause, 24 * mm - 14, 'Helvetica-Bold')}</b><br/>{_safe(title)}", self.styles["table_cell"]),
                 Paragraph(
                     f"<b>Condition:</b> {_safe(condition)}<br/><b>Plan:</b> {_safe(plan)}",
                     self.styles["table_cell"],
@@ -1778,12 +1801,15 @@ class PDFReportGenerator:
                 result = "Gap detected - critical"
             elif worst == 1:
                 result = "Gap detected - high"
-            ids = ", ".join(
-                f'<link href="#{_safe(finding_ids[id(finding)])}" color="{CYAN_DARK.hexval()}">{_safe(finding_ids[id(finding)])}</link>'
+            # One ID per line, in a column wide enough for a whole ID: a
+            # comma-joined list wrapped mid-token ("CL-EUAIA-ARTICL / E10-...") into an unreadable block.
+            ids = "<br/>".join(
+                f'<link href="#{_safe(finding_ids[id(finding)])}" color="{CYAN_DARK.hexval()}">'
+                f'{_wrap_token(finding_ids[id(finding)], 51 * mm - 14)}</link>'
                 for finding in clause_findings
             ) or "-"
             data.append([
-                Paragraph(_safe(clause_id), self.styles["table_cell"]),
+                Paragraph(_wrap_token(clause_id, 24 * mm - 14), self.styles["table_cell"]),
                 Paragraph(_safe(clause.get("title")), self.styles["table_cell"]),
                 Paragraph(ids, self.styles["table_cell"]),
                 Paragraph(_safe(result), self.styles["table_cell"]),
@@ -1791,7 +1817,7 @@ class PDFReportGenerator:
         table = LongTable(
             data,
             repeatRows=1,
-            colWidths=[27 * mm, CONTENT_WIDTH - 92 * mm, 29 * mm, 36 * mm],
+            colWidths=[24 * mm, CONTENT_WIDTH - 108 * mm, 51 * mm, 33 * mm],
         )
         table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), INK_2),
@@ -1799,7 +1825,6 @@ class PDFReportGenerator:
             ("BOX", (0, 0), (-1, -1), 0.6, SLATE_200),
             ("INNERGRID", (0, 0), (-1, -1), 0.4, SLATE_200),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("ALIGN", (2, 1), (2, -1), "CENTER"),
             ("LEFTPADDING", (0, 0), (-1, -1), 7),
             ("RIGHTPADDING", (0, 0), (-1, -1), 7),
             ("TOPPADDING", (0, 0), (-1, -1), 6),

@@ -720,6 +720,16 @@ def test_scope_boundary_reads_as_english_when_nothing_is_excluded():
     assert "build/*" in text
 
 
+def test_long_ids_wrap_only_at_hyphens():
+    from clausi.core.pdf_report import _wrap_token
+
+    assert _wrap_token("Article-9", 60) == "Article-9"
+    wrapped = _wrap_token("Breach-Notification-164.404", 50)
+    assert "<br/>" in wrapped
+    assert all(part.endswith("-") for part in wrapped.split("<br/>")[:-1])
+    assert wrapped.replace("<br/>", "") == "Breach-Notification-164.404"
+
+
 def test_finding_id_breaks_at_a_hyphen_not_mid_token():
     from clausi.core.pdf_report import _break_finding_id
 
