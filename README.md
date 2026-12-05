@@ -596,6 +596,12 @@ Precedence: CLI flag → Environment variable → Config file → Default
 
 ## File Ignoring
 
+**What a scan reads:** source in Python, JavaScript/TypeScript (including
+`.jsx`/`.tsx`, Vue and Svelte), Java, Kotlin, Scala, C#, C/C++, Go, Rust,
+Swift, Objective-C, Dart, Ruby and PHP, plus Terraform (`.tf`) and SQL.
+Other files are listed in the report as not examined. Dependency, build and
+cache folders (`node_modules`, `venv`, `dist`, ...) are skipped.
+
 Create `.clausiignore` in your project root (same syntax as `.gitignore`):
 
 ```bash
