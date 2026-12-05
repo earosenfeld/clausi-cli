@@ -113,14 +113,15 @@ $ clausi
 
 Clausi - AI Compliance Auditing
 
-? What would you like to do?
+What would you like to do?
 → 1. Scan a project for compliance
-  2. View remediation guide
-  3. View configuration
-  4. List available AI models
-  5. Run setup wizard
-  6. Show help
-  7. Exit Clausi
+  2. Generate documentation
+  3. Open the latest report
+  4. View configuration
+  5. List available AI models
+  6. Run setup wizard
+  7. Show help
+  8. Exit Clausi
 ```
 
 **Scan Wizard Steps:**
