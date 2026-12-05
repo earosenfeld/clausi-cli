@@ -853,12 +853,15 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
           open_findings: bool, show_markdown: bool, show_cache_stats: Optional[bool], no_cache: bool):
     """Run a compliance scan of your codebase on your own AI. Reports are written locally."""
     show_details = show_details or verbose
+    # Arguments first: a mistyped regulation should say so, not report that an
+    # agent CLI is missing.
+    regulations = _get_scan_regulations(regulation)
+    _validate_regulations(regulations, path)
+
     provider, model = _resolve_provider_and_model(claude_model, openai_model, claude_code, codex)
     _warn_if_model_unpriced(provider, model)
     api_key = _validate_and_get_api_key(provider, model)
 
-    regulations = _get_scan_regulations(regulation)
-    _validate_regulations(regulations, path)
     clauses_include, clauses_exclude = _setup_clause_scoping(
         select_clauses, include_clauses, exclude_clauses, preset, regulations
     )
