@@ -1438,3 +1438,21 @@ def test_passes_match_a_finding_by_clause_and_nearby_lines():
     assert by_line["lines 12-16"]["detection_count"] == 3    # most confident rendering kept
     assert by_line["lines 80-90"]["detection_count"] == 1
     assert by_line["N/A"]["detection_count"] == 1
+
+
+def test_terminal_lists_worst_findings_first_with_their_file(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    findings = [{"clause_id": "Article-12", "severity": "low", "line_start": 1, "line_end": 2,
+                 "violation": f"minor gap {i}"} for i in range(20)]
+    findings.append({"clause_id": "Article-14", "severity": "critical", "line_start": 7, "line_end": 9,
+                     "violation": "no human override"})
+    cli_module, project = _fake_local_scan(tmp_path, monkeypatch, findings)
+    result = CliRunner().invoke(cli_module.cli, ["scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache"])
+
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert "1 critical" in out
+    assert out.index("no human override") < out.index("minor gap")
+    assert "app.py" in out and "lines 7-9" in out
+    assert "more in findings.md" in out

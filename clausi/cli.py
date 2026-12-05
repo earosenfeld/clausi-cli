@@ -20,6 +20,7 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
+from rich.markup import escape
 
 # Import our modules
 from clausi import __version__
@@ -459,6 +460,9 @@ def _validate_regulations(regulations: List[str], path: str) -> None:
 # failed). Keeping "found problems" and "could not check" apart is the point.
 EXIT_FINDINGS = 1
 EXIT_DID_NOT_RUN = 2
+
+# How many findings the terminal lists; the reports hold all of them.
+TERMINAL_FINDINGS = 15
 
 # Above this many agent calls a local-agent scan asks before starting: each
 # call is a full agent run against the user's plan and its usage limits.
@@ -1076,7 +1080,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             with console.status(f"Analyzing {_plural(len(files))}...") as status:
                 # A local-agent scan of a few files takes minutes; a spinner
                 # with no count reads as a hang.
-                from rich.markup import escape
+
 
                 def _progress(done, total, file_path, _status=status):
                     _status.update(f"Analyzed {done} of {_plural(total)}  [dim](last: {escape(str(file_path))})[/dim]")
@@ -1235,23 +1239,39 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
 
     real_findings = [f for f in all_findings if f.get("clause_id") != "TOKEN-USAGE"]
     if real_findings:
-        table = Table(title="Compliance Findings")
-        table.add_column("Regulation", style="cyan")
-        table.add_column("Clause", style="cyan")
-        table.add_column("Severity", style="yellow")
-        table.add_column("Location", style="blue")
-        table.add_column("Description", style="white")
+        order = compliance_analyzer.SEVERITY_ORDER
+        ranked = sorted(real_findings, key=lambda f: (
+            -order.index(compliance_analyzer.normalize_severity(f.get("severity"))),
+            str(f.get("file_path", "")), str(f.get("location", ""))))
+        counts = {sev: 0 for sev in reversed(order)}
+        for f in real_findings:
+            counts[compliance_analyzer.normalize_severity(f.get("severity"))] += 1
+        colours = {"critical": "bold red", "high": "red", "medium": "yellow", "low": "cyan", "info": "dim"}
+        console.print("\n[bold]Findings:[/bold] " + "  ".join(
+            f"[{colours[sev]}]{n} {sev}[/{colours[sev]}]" for sev, n in counts.items() if n))
 
-        for finding in real_findings:
-            table.add_row(
-                finding.get("regulation", ""),
-                finding.get("clause_id", ""),
-                finding.get("severity", ""),
-                finding.get("location", ""),
-                _summarize(finding.get("explanation", "")),
-            )
-
+        # The worst first, each with its file: "lines 40-45" alone did not say
+        # where, and printing every finding buried the critical ones.
+        shown = ranked[:TERMINAL_FINDINGS]
+        table = Table(show_lines=False)
+        if len(regulations) > 1:
+            table.add_column("Regulation", style="cyan", no_wrap=True)
+        table.add_column("Severity", no_wrap=True)
+        table.add_column("Clause", style="cyan", no_wrap=True)
+        table.add_column("Where", style="blue", overflow="fold")
+        table.add_column("Finding", style="white")
+        for finding in shown:
+            sev = compliance_analyzer.normalize_severity(finding.get("severity"))
+            lines = str(finding.get("location", "")).replace("lines ", "").replace("N/A", "")
+            where = str(finding.get("file_path", "")).replace("\\", "/") + (f"\nlines {lines}" if lines else "")
+            row = [f"[{colours[sev]}]{sev}[/{colours[sev]}]", finding.get("clause_id", ""),
+                   escape(where), escape(_summarize(finding.get("explanation", ""), 70))]
+            if len(regulations) > 1:
+                row.insert(0, finding.get("regulation", ""))
+            table.add_row(*row)
         console.print(table)
+        if len(ranked) > len(shown):
+            console.print(f"[dim]...and {len(ranked) - len(shown)} more in findings.md and report.pdf[/dim]")
     elif all_errors:
         # Never report "compliant" when files failed to analyze - an absence of
         # findings caused by errors is not evidence of compliance, and for a
