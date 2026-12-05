@@ -880,6 +880,8 @@ class TestScanCoverageManifest:
         (tmp_path / "src" / "ui.tsx").write_text("export const A = () => <div/>;\n")
         (tmp_path / "schema.sql").write_text("CREATE TABLE t (ssn TEXT);\n")
         (tmp_path / "infra.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        (tmp_path / "notes.md").write_text("# notes\n")
+        (tmp_path / "data.csv").write_text("a,b\n")
         (tmp_path / "node_modules").mkdir()
         (tmp_path / "node_modules" / "dep.js").write_text("module.exports = 1;\n")
         return tmp_path
@@ -888,12 +890,14 @@ class TestScanCoverageManifest:
         from clausi.core.scanner import scan_directory_with_coverage
         files, coverage = scan_directory_with_coverage(str(self._project(tmp_path)))
 
-        assert {f["path"].replace("\\", "/") for f in files} == {"src/app.py"}
+        # .tsx, .sql and .tf are read since 2026-12-04; they used to be skipped.
+        assert {f["path"].replace("\\", "/") for f in files} == {
+            "src/app.py", "src/ui.tsx", "schema.sql", "infra.tf"}
         skipped = coverage["skipped_unsupported_extension"]
-        for ext in (".tsx", ".sql", ".tf"):
+        for ext in (".md", ".csv"):
             assert skipped.get(ext) == 1, f"{ext} not reported as skipped"
-        assert "src/ui.tsx" in [
-            p.replace("\\", "/") for p in coverage["skipped_unsupported_examples"][".tsx"]
+        assert "notes.md" in [
+            p.replace("\\", "/") for p in coverage["skipped_unsupported_examples"][".md"]
         ]
 
     def test_excluded_directories_are_reported(self, tmp_path):

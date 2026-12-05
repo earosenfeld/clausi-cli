@@ -1378,3 +1378,4 @@ def test_over_budget_is_did_not_run_not_findings(tmp_path, monkeypatch):
         "scan", str(tmp_path), "-r", "EU-AIA", "--claude", "--max-cost", "0.0001", "-y"])
     assert result.exit_code == cli_module.EXIT_DID_NOT_RUN == 2, result.output
     assert "$0.0001" in result.output
+

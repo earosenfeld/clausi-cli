@@ -32,6 +32,14 @@ from clausi.utils.console import console
 SUPPORTED_EXTENSIONS = {
     '.py', '.js', '.ts', '.java', '.cpp', '.h', '.hpp', '.c', '.cs', '.go',
     '.rs', '.swift',
+    # Added 2026-12-04: React/Next.js components (.tsx/.jsx) were skipped, so a
+    # typical web app's UI - where consent, notices and AI disclosures live -
+    # was never examined. Likewise the other common app languages.
+    '.tsx', '.jsx', '.mjs', '.cjs', '.vue', '.svelte',
+    '.kt', '.kts', '.scala', '.rb', '.php', '.dart', '.m', '.mm',
+    # Infrastructure and schema code: where encryption, retention and access
+    # controls are actually set (SOC 2, HIPAA, GDPR Art. 32).
+    '.tf', '.sql',
 }
 
 # Directories that hold dependencies, build output, or tool caches rather than
