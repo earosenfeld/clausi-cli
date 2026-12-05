@@ -245,7 +245,7 @@ def _resolve_provider_and_model(claude_model: Optional[str], openai_model: Optio
     console.print("\nOr save one permanently:")
     console.print("  [cyan]clausi config set --anthropic-key sk-ant-...[/cyan]")
     console.print("  [cyan]clausi config set --openai-key sk-...[/cyan]")
-    sys.exit(1)
+    sys.exit(EXIT_DID_NOT_RUN)
 
 
 def _validate_and_get_api_key(provider: str, model: Optional[str] = None) -> str:
@@ -259,7 +259,7 @@ def _validate_and_get_api_key(provider: str, model: Optional[str] = None) -> str
         if not local_cls.is_available():
             console.print(f"\n[bold yellow]{local_cls.friendly_name} not found[/bold yellow]")
             console.print(f"\n{local_cls.install_hint}")
-            sys.exit(1)
+            sys.exit(EXIT_DID_NOT_RUN)
         console.print(
             f"\n[cyan]Using your local {local_cls.friendly_name}{model_display} "
             f"- no API key needed[/cyan]"
@@ -277,7 +277,7 @@ def _validate_and_get_api_key(provider: str, model: Optional[str] = None) -> str
             console.print("\n2. Or add to config:")
             console.print("   [cyan]clausi config set --anthropic-key your-key-here[/cyan]")
             console.print("\nGet a key from: [link=https://console.anthropic.com]https://console.anthropic.com[/link]")
-            sys.exit(1)
+            sys.exit(EXIT_DID_NOT_RUN)
         return api_key
 
     api_key = config_module.get_openai_key()
@@ -288,12 +288,12 @@ def _validate_and_get_api_key(provider: str, model: Optional[str] = None) -> str
         console.print("\n2. Or add to config:")
         console.print("   [cyan]clausi config set --openai-key your-key-here[/cyan]")
         console.print("\nGet a key from: [link=https://platform.openai.com/api-keys]https://platform.openai.com/api-keys[/link]")
-        sys.exit(1)
+        sys.exit(EXIT_DID_NOT_RUN)
 
     if not validate_openai_key(api_key):
         console.print("\n[bold yellow]Invalid OpenAI API Key[/bold yellow]")
         console.print("\n[cyan]clausi config set --openai-key your-key-here[/cyan]")
-        sys.exit(1)
+        sys.exit(EXIT_DID_NOT_RUN)
     return api_key
 
 
@@ -453,6 +453,13 @@ def _validate_regulations(regulations: List[str], path: str) -> None:
     sys.exit(2)
 
 
+# Exit codes, stable for CI: 0 the scan completed; 1 it completed and
+# --fail-on found a finding at or above the threshold; 2 it did not run or
+# did not complete (bad arguments, no usable AI, over --max-cost, every file
+# failed). Keeping "found problems" and "could not check" apart is the point.
+EXIT_FINDINGS = 1
+EXIT_DID_NOT_RUN = 2
+
 # Above this many agent calls a local-agent scan asks before starting: each
 # call is a full agent run against the user's plan and its usage limits.
 LARGE_AGENT_RUN = 40
@@ -513,7 +520,7 @@ def _discover_and_filter_files(abs_path: str, ignore: Optional[tuple],
 
     if not discovered_files:
         console.print("[yellow]No files found to analyze![/yellow]")
-        sys.exit(1)
+        sys.exit(EXIT_DID_NOT_RUN)
 
     console.print(f"Found {_plural(len(discovered_files))} to analyze")
 
@@ -524,7 +531,7 @@ def _discover_and_filter_files(abs_path: str, ignore: Optional[tuple],
 
     if not files:
         console.print("[yellow]No files found to analyze after applying ignore patterns![/yellow]")
-        sys.exit(1)
+        sys.exit(EXIT_DID_NOT_RUN)
 
     console.print(f"Analyzing {_plural(len(files))} after filtering")
     file_types: Dict[str, int] = {}
@@ -947,7 +954,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         data = regs_module.get_regulation_clauses(reg_code, project_path=Path(abs_path))
         if not data:
             console.print(f"[red]Error: Unknown regulation '{reg_code}'[/red]")
-            sys.exit(1)
+            sys.exit(EXIT_DID_NOT_RUN)
         regulation_data[reg_code] = data
     _check_include_ids(clauses_include, regulation_data)
 
@@ -1024,7 +1031,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
 
     if max_cost is not None and est_cost > max_cost:
         console.print(f"\n[red]Error: Estimated cost ({_money(est_cost)}) exceeds maximum cost ({_money(max_cost)})[/red]")
-        sys.exit(1)
+        sys.exit(EXIT_DID_NOT_RUN)
 
     # The estimate is a guess; the ceiling has to hold against real usage too.
     budget = compliance_analyzer.CostBudget(max_cost)
@@ -1371,7 +1378,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             console.print(
                 f"\n[red]{_plural(gate, 'finding')} at or above '{fail_on}' "
                 f"(--fail-on {fail_on}). Exiting 1.[/red]", highlight=False)
-            raise SystemExit(1)
+            raise SystemExit(EXIT_FINDINGS)
 
 
 @cli.command()

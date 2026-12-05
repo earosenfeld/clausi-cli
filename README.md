@@ -495,6 +495,14 @@ clausi --help       Show help
 | `clausi cache stats` | Show local cache info |
 | `clausi cache clear` | Clear local cache |
 
+### Exit Codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | The scan completed |
+| `1` | It completed and `--fail-on` found a finding at or above the threshold |
+| `2` | It did not run or did not complete: bad arguments, no usable AI, over `--max-cost`, or every file failed. Any reports written are partial |
+
 ### Scan Options
 
 | Option | Description |
@@ -512,7 +520,7 @@ clausi --help       Show help
 | `--show-cache-stats` | Show cache hit/miss statistics |
 | `--no-cache` | Disable the local cache for this run |
 | `--skip-confirmation, -y` | Skip the cost confirmation prompt (API-key scans only; local agent scans never prompt) |
-| `--max-cost FLOAT` | Hard spend ceiling. Refuses to start if the estimate exceeds it, and stops mid-scan if real usage reaches it (exits 2) |
+| `--max-cost FLOAT` | Hard spend ceiling. Refuses to start if the estimate exceeds it, and stops mid-scan if real usage reaches it (both exit 2) |
 | `--passes N` | Analyze each file N times (1-5) and report how often each finding recurs. One pass is a sample: model output varies run to run. A single pass already in the local cache counts as the first of N, so `--passes 3` after a default scan pays for two more |
 | `--min-severity LEVEL` | Only report findings at or above this severity |
 | `--fail-on LEVEL` | Exit 1 when any finding is at or above this severity (`low`, `medium`, `high`, `critical`). Reports are still written. For CI gates |

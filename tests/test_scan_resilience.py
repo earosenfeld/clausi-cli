@@ -1362,3 +1362,19 @@ def test_api_failures_name_the_fix(status, message, expected):
 
     hint = _api_hint(_Err(message))
     assert (expected in hint) if expected else hint == ""
+
+
+def test_over_budget_is_did_not_run_not_findings(tmp_path, monkeypatch):
+    """CI must tell "found problems" (1) from "could not check" (2)."""
+    from click.testing import CliRunner
+
+    import clausi.cli as cli_module
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / "app.py").write_text("print(1)\n", encoding="utf-8")
+    result = CliRunner().invoke(cli_module.cli, [
+        "scan", str(tmp_path), "-r", "EU-AIA", "--claude", "--max-cost", "0.0001", "-y"])
+    assert result.exit_code == cli_module.EXIT_DID_NOT_RUN == 2, result.output
+    assert "$0.0001" in result.output
