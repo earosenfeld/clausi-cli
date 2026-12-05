@@ -1318,3 +1318,31 @@ def test_scan_writes_a_sarif_file(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     sarif = json.loads((project / "clausi" / "reports" / "findings.sarif").read_text(encoding="utf-8"))
     assert sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 1
+
+
+def test_signed_out_agent_says_how_to_fix_it_once(tmp_path, monkeypatch):
+    import subprocess
+
+    from click.testing import CliRunner
+
+    import clausi.cli as cli_module
+    from clausi.core.ai_provider import ClaudeCodeProvider
+
+    monkeypatch.setattr(ClaudeCodeProvider, "resolve_binary", classmethod(lambda cls: "claude"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a[0], 1, stdout="", stderr="Invalid API key - Please run /login"))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    project = tmp_path / "project"
+    project.mkdir()
+    for name in ("a.py", "b.py", "c.py"):
+        (project / name).write_text("x = 1\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli_module.cli, ["scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache"])
+
+    assert result.exit_code == 2
+    assert "does not look signed in" in result.output
+    assert result.output.count("Invalid API key") == 1, result.output
+    assert "3 files" in result.output

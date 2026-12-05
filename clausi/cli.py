@@ -1183,8 +1183,20 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
 
     if all_errors:
         console.print(f"\n[yellow]{emoji('warning')} {len(all_errors)} file(s) failed to analyze:[/yellow]")
-        for err in all_errors[:10]:
-            console.print(f"  [dim]{err}[/dim]")
+        # The same cause (a signed-out agent, a bad key) fails every file the
+        # same way; print each distinct reason once with the files it hit.
+        by_reason: Dict[str, List[str]] = {}
+        for err in all_errors:
+            where, _, reason = err.partition(": ")
+            by_reason.setdefault(reason or where, []).append(where if reason else "")
+        for reason, where in list(by_reason.items())[:10]:
+            named = [w for w in where if w]
+            files_note = ""
+            if len(named) > 1:
+                files_note = f"{len(named)} files ({', '.join(named[:3])}{', ...' if len(named) > 3 else ''}): "
+            elif named:
+                files_note = f"{named[0]}: "
+            console.print(f"  [dim]{files_note}{reason}[/dim]", highlight=False)
 
     metadata = {
         "timestamp": datetime.now(timezone.utc).isoformat(),

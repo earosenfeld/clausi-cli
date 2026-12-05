@@ -604,6 +604,20 @@ class LocalAgentProvider(AIProvider):
     def _command(self, executable: str) -> List[str]:
         raise NotImplementedError
 
+    sign_in_command = ""
+
+    def _hint(self, detail: str) -> str:
+        """What to do next for the failures a user can fix themselves."""
+        low = detail.lower()
+        if any(k in low for k in ("log in", "login", "logged in", "sign in", "not authenticated",
+                                  "unauthorized", "invalid api key", "authentication")):
+            return (f" - {self.friendly_name} does not look signed in. Run "
+                    f"`{self.sign_in_command or self.binary}` once to sign in, then re-run the scan.")
+        if any(k in low for k in ("usage limit", "rate limit", "quota", "too many requests", "limit reached")):
+            return (f" - your {self.friendly_name} plan looks rate-limited. Wait for the limit to reset, "
+                    "or scan fewer files at once (--include, --preset, .clausiignore).")
+        return ""
+
     def _run(self, prompt: str) -> str:
         executable = self.resolve_binary()
         if not executable:
@@ -633,7 +647,7 @@ class LocalAgentProvider(AIProvider):
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "").strip()[:400]
             raise AIProviderError(
-                f"{self.friendly_name} exited {completed.returncode}: {detail}"
+                f"{self.friendly_name} exited {completed.returncode}: {detail}{self._hint(detail)}"
             )
 
         output = (completed.stdout or "").strip()
@@ -708,6 +722,7 @@ class CodexProvider(LocalAgentProvider):
     name = "codex"
     binary = "codex"
     friendly_name = "Codex"
+    sign_in_command = "codex login"
     install_hint = "Install it from https://developers.openai.com/codex and sign in."
 
     def _command(self, executable: str) -> List[str]:
