@@ -158,11 +158,11 @@ class DocsGenerator:
         Returns:
             Tuple of (file_count, lines_of_code)
         """
-        import pathspec
+        from clausi.core.scanner import gitignore_spec
 
         # Build exclude patterns
         all_excludes = DEFAULT_EXCLUDES + self.exclude_patterns
-        exclude_spec = pathspec.PathSpec.from_lines('gitwildmatch', all_excludes)
+        exclude_spec = gitignore_spec(all_excludes)
 
         # Honor .clausiignore the same way `clausi scan` does. Docs generation
         # sends file contents to the user's AI provider, so a path the user
@@ -179,7 +179,7 @@ class DocsGenerator:
         # Build include patterns (if specified)
         include_spec = None
         if self.include_patterns:
-            include_spec = pathspec.PathSpec.from_lines('gitwildmatch', self.include_patterns)
+            include_spec = gitignore_spec(self.include_patterns)
 
         # Collect files
         self.files = []

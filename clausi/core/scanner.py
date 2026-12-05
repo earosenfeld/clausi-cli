@@ -10,6 +10,19 @@ try:
 except ImportError:
     pathspec = None
 
+
+def gitignore_spec(lines):
+    """A matcher for .gitignore-style patterns.
+
+    pathspec deprecated the "gitwildmatch" factory (warned on every use as of
+    pathspec 0.12/1.x, 2026-12) in favour of GitIgnoreSpec, which also follows
+    git's rules for negated patterns. Older pathspec without it still works.
+    """
+    spec_cls = getattr(pathspec, "GitIgnoreSpec", None)
+    if spec_cls is not None:
+        return spec_cls.from_lines(lines)
+    return pathspec.PathSpec.from_lines("gitwildmatch", lines)
+
 from clausi.utils.console import console
 
 
@@ -189,7 +202,7 @@ def parse_clausiignore_file(clausiignore_path: Path) -> Optional[Any]:
         if not patterns:
             return None
 
-        return pathspec.PathSpec.from_lines('gitwildmatch', patterns)
+        return gitignore_spec(patterns)
     except Exception as e:
         console.print(f"[yellow]Warning: Could not parse .clausiignore file: {e}[/yellow]")
         return None
@@ -215,7 +228,7 @@ def build_ignore_matcher(project_path: str,
     cmd_ignore_spec = None
     if ignore_patterns and pathspec:
         try:
-            cmd_ignore_spec = pathspec.PathSpec.from_lines("gitwildmatch", ignore_patterns)
+            cmd_ignore_spec = gitignore_spec(ignore_patterns)
             console.print(
                 f"[green]Using command-line ignore patterns: {', '.join(ignore_patterns)}[/green]"
             )
@@ -258,7 +271,7 @@ def filter_ignored_files_with_manifest(
     if ignore_patterns:
         try:
             if pathspec:
-                cmd_ignore_spec = pathspec.PathSpec.from_lines('gitwildmatch', ignore_patterns)
+                cmd_ignore_spec = gitignore_spec(ignore_patterns)
                 console.print(f"[green]Using command-line ignore patterns: {', '.join(ignore_patterns)}[/green]")
         except Exception as e:
             console.print(f"[yellow]Warning: Could not parse command-line ignore patterns: {e}[/yellow]")
