@@ -37,7 +37,12 @@ def test_stable_id_and_scan_comparison(tmp_path: Path):
     assert second_findings[0]["change_status"] == "unchanged"
     commit_lifecycle(second)
 
-    changed_findings = [_finding(explanation="Review gate can be bypassed")]
+    # Rewording alone is model variance, not a change in the assessment.
+    reworded = [_finding(explanation="The review gate is missing")]
+    prepare_findings(reworded, "EU-AIA", project, output)
+    assert reworded[0]["change_status"] == "unchanged"
+
+    changed_findings = [_finding(severity="critical")]
     changed = prepare_findings(changed_findings, "EU-AIA", project, output)
     assert changed_findings[0]["finding_id"] == first_id
     assert changed_findings[0]["change_status"] == "changed"
@@ -134,3 +139,22 @@ def test_a_new_finding_on_another_file_stays_new(tmp_path: Path):
     current = prepare_findings([_finding(), other], "EU-AIA", project, output)
     assert other["change_status"] == "new"
     assert current["change_summary"]["unchanged"] == 1
+
+
+def test_only_a_moved_risk_band_counts_as_changed(tmp_path: Path):
+    project = tmp_path / "project"
+    output = project / "clausi" / "reports"
+    project.mkdir()
+    scored = _finding()
+    scored.update({"impact_score": 4, "likelihood_score": 3})
+    commit_lifecycle(prepare_findings([scored], "EU-AIA", project, output))
+
+    wobble = _finding()
+    wobble.update({"impact_score": 4, "likelihood_score": 4})   # 12 -> 16: still High
+    prepare_findings([wobble], "EU-AIA", project, output)
+    assert wobble["change_status"] == "unchanged"
+
+    rescored = _finding()
+    rescored.update({"impact_score": 5, "likelihood_score": 5})  # 25: Critical
+    prepare_findings([rescored], "EU-AIA", project, output)
+    assert rescored["change_status"] == "changed"

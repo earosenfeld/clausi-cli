@@ -170,6 +170,21 @@ def _apply_register_edits(
     return merged
 
 
+def _materially_changed(prior: Dict[str, Any], severity: Any, scores: Dict[str, Any]) -> bool:
+    """Whether the assessment itself moved: severity, or the risk band when both
+    scans scored it. Snapshots from before 2026-12-04 hold only severity."""
+    if _normalize(prior.get("severity")) != _normalize(severity):
+        return True
+    # Compare the risk band, not the raw scores: a model moves impact or
+    # likelihood by a point between identical runs (14 of 22 findings on an
+    # untouched project), which says nothing about the code.
+    before = [prior.get("impact_score"), prior.get("likelihood_score")]
+    after = [scores.get("impact_score"), scores.get("likelihood_score")]
+    if None in before or None in after:
+        return False
+    return _risk_rating(before[0] * before[1]) != _risk_rating(after[0] * after[1])
+
+
 def _first_line(location: Any) -> Optional[int]:
     match = re.search(r"(\d+)", str(location or ""))
     return int(match.group(1)) if match else None
@@ -246,6 +261,8 @@ def prepare_findings(
         if finding.get("clause_id") == "TOKEN-USAGE":
             continue
         finding_id = assigned[id(finding)]
+        # As the model scored them, before any severity-derived proxy is filled in.
+        raw_scores = {f: _bounded_score(finding.get(f)) for f in ("impact_score", "likelihood_score")}
         current_ids.add(finding_id)
         prior_snapshot = previous_findings.get(finding_id, {})
         entry = store["findings"].get(finding_id, {})
@@ -261,7 +278,10 @@ def prepare_findings(
         elif not prior_snapshot:
             change_status = "new"
             workflow_status = entry.get("status") or finding.get("status") or "Open"
-        elif prior_snapshot.get("content_hash") == content_hash:
+        elif not _materially_changed(prior_snapshot, finding.get("severity"), raw_scores):
+            # Model wording varies run to run on identical code; counting a
+            # reworded finding as "changed" marked 21 of 23 findings changed on
+            # an untouched project. Changed means the assessment moved.
             change_status = "unchanged"
             workflow_status = entry.get("status") or finding.get("status") or "Open"
         else:
@@ -324,6 +344,7 @@ def prepare_findings(
             "clause_id": finding.get("clause_id"),
             "file_path": finding.get("file_path"),
             "location": finding.get("location"),
+            **raw_scores,
             "status": workflow_status,
         }
 
