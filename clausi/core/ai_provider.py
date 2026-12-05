@@ -295,8 +295,23 @@ def call_with_retries(operation, description: str, sleep=time.sleep):
                 delay += random.uniform(0, delay / 2)
             sleep(delay)
     raise AIProviderError(
-        f"{description} failed after {MAX_ATTEMPTS} attempt(s): {last_exc}"
+        f"{description} failed after {MAX_ATTEMPTS} attempt(s): {last_exc}{_api_hint(last_exc)}"
     ) from last_exc
+
+
+def _api_hint(exc: Optional[Exception]) -> str:
+    """The fix for API failures the user can resolve themselves."""
+    status = getattr(exc, "status_code", None)
+    text = str(exc or "").lower()
+    if status == 401 or "invalid x-api-key" in text or "incorrect api key" in text:
+        return (" - the provider rejected your API key. Check ANTHROPIC_API_KEY / OPENAI_API_KEY, "
+                "or save a new one with `clausi config set --anthropic-key ...` / `--openai-key ...`.")
+    if status == 404 or "model_not_found" in text or "not_found_error" in text:
+        return (" - that model is not available to your key, or has been retired. "
+                "Run `clausi models list` and pass one with --claude MODEL / --openai MODEL.")
+    if "insufficient_quota" in text or "credit balance" in text or status == 402:
+        return " - your provider account is out of credit. Add billing with the provider, then re-run."
+    return ""
 
 
 class AIProvider(ABC):

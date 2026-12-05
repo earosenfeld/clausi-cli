@@ -1346,3 +1346,19 @@ def test_signed_out_agent_says_how_to_fix_it_once(tmp_path, monkeypatch):
     assert "does not look signed in" in result.output
     assert result.output.count("Invalid API key") == 1, result.output
     assert "3 files" in result.output
+
+
+@pytest.mark.parametrize("status,message,expected", [
+    (401, "invalid x-api-key", "rejected your API key"),
+    (404, "model: claude-3-5-sonnet-20241022", "not available to your key"),
+    (429, "insufficient_quota", "out of credit"),
+    (500, "server error", ""),
+])
+def test_api_failures_name_the_fix(status, message, expected):
+    from clausi.core.ai_provider import _api_hint
+
+    class _Err(Exception):
+        status_code = status
+
+    hint = _api_hint(_Err(message))
+    assert (expected in hint) if expected else hint == ""
