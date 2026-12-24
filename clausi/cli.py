@@ -1335,7 +1335,8 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             f"{len(regulation_failures)} regulation(s) failed. This is NOT a clean result.[/red]"
         )
     else:
-        console.print(f"\n[green]{emoji('checkmark')} No findings - looks compliant![/green]")
+        console.print(f"\n[green]{emoji('checkmark')} No gaps flagged in the files and clauses checked.[/green]")
+        console.print("[dim]This is not proof of compliance. A person still needs to review the scope and limits in the report.[/dim]")
 
     if local_agent:
         console.print(f"\n[bold]Cost:[/bold] covered by your {local_agent} plan (not metered by Clausi)")

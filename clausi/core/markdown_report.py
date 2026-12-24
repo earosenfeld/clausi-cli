@@ -18,6 +18,41 @@ def _real_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [f for f in findings if f.get("clause_id") != "TOKEN-USAGE"]
 
 
+NO_GAP = "No gap detected"
+NOT_ASSESSED = "Not assessed"
+INSUFFICIENT_EVIDENCE = "Insufficient evidence"
+
+
+def clause_state_without_findings(clause_id: str, audit_meta: Optional[Dict[str, Any]],
+                                  files_scanned: int) -> str:
+    """What the absence of findings means for one clause.
+
+    "No gap detected" needs at least one file that was read and judged against
+    the clause. A clause left out of the scan, or one the analysis declined to
+    judge everywhere, was never cleared.
+    """
+    meta = audit_meta or {}
+    include, exclude = meta.get("clauses_include"), meta.get("clauses_exclude")
+    # Same precedence as compliance_analyzer.select_clauses.
+    if include:
+        if clause_id not in include:
+            return NOT_ASSESSED
+    elif exclude and clause_id in exclude:
+        return NOT_ASSESSED
+
+    failed = [e for e in meta.get("failed_files") or []
+              if not str(e).startswith("remediation-effort scoring skipped")]
+    analyzed = files_scanned - len(failed)
+    if failed and analyzed <= 0:
+        return NOT_ASSESSED
+
+    abstained = {e.get("file_path") for e in meta.get("not_assessed") or []
+                 if e.get("clause_id") == clause_id}
+    if abstained and len(abstained) >= analyzed:
+        return INSUFFICIENT_EVIDENCE
+    return NO_GAP
+
+
 def _apply_back_compat_defaults(findings: List[Dict[str, Any]]) -> None:
     for f in findings:
         if f.get("clause_id") == "TOKEN-USAGE":
@@ -165,7 +200,8 @@ class MarkdownGenerator:
         (output_dir / "compliance_report.md").write_text(compliance_md, encoding="utf-8")
         paths["compliance_report"] = str(output_dir / "compliance_report.md")
 
-        traceability_md = self.generate_traceability_matrix_md(findings, all_clauses, regulation, project_name)
+        traceability_md = self.generate_traceability_matrix_md(
+            findings, all_clauses, regulation, project_name, audit_meta, files_scanned)
         (output_dir / "traceability_matrix.md").write_text(traceability_md, encoding="utf-8")
         paths["traceability_matrix"] = str(output_dir / "traceability_matrix.md")
 
@@ -410,7 +446,8 @@ class MarkdownGenerator:
         lines.append(self._footer())
         return "\n".join(lines)
 
-    def generate_traceability_matrix_md(self, findings, all_clauses, regulation, project_name) -> str:
+    def generate_traceability_matrix_md(self, findings, all_clauses, regulation, project_name,
+                                        audit_meta=None, files_scanned=0) -> str:
         real = _real_findings(findings)
         by_clause: Dict[str, List[Dict[str, Any]]] = {}
         for i, f in enumerate(real, 1):
@@ -418,6 +455,9 @@ class MarkdownGenerator:
             by_clause.setdefault(f.get("clause_id", ""), []).append(f)
 
         lines = [f"# Traceability Matrix: {project_name}", "", f"**Regulation:** {regulation}", "",
+                 "No status here means a clause is met. **No gap detected**: nothing was flagged in the "
+                 "files that were read. **Not assessed**: the clause was not checked in this scan. "
+                 "**Insufficient evidence**: the scanned files could not settle it.", "",
                  "| Clause | Title | Findings | Status | IDs |", "|---|---|---|---|---|"]
 
         for clause in all_clauses:
@@ -427,7 +467,7 @@ class MarkdownGenerator:
             count = len(clause_findings)
 
             if count == 0:
-                status = "✅ compliant"
+                status = clause_state_without_findings(clause_id, audit_meta, files_scanned)
             else:
                 max_sev = min((SEVERITY_RANK.get(f.get("severity", "medium"), 2) for f in clause_findings), default=2)
                 status = {0: "\U0001F534 critical", 1: "\U0001F7E0 important"}.get(max_sev, "\U0001F7E1 minor")

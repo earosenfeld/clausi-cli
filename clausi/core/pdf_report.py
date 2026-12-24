@@ -33,6 +33,8 @@ from reportlab.platypus import (
 )
 
 from clausi.core.markdown_report import (
+    NO_GAP,
+    clause_state_without_findings,
     REPORT_VERSION,
     SEVERITY_RANK,
     _apply_back_compat_defaults,
@@ -820,7 +822,7 @@ class PDFReportGenerator:
                     self.styles["body"],
                 ),
                 Spacer(1, 3 * mm),
-                self._coverage_table(findings, clauses),
+                self._coverage_table(findings, clauses, audit_meta, files_scanned),
             ])
 
         story.append(PageBreak())
@@ -1436,7 +1438,7 @@ class PDFReportGenerator:
         states = [
             ("Gap detected", "One or more findings are mapped to the clause."),
             ("No gap detected", "No finding was returned; human validation remains required."),
-            ("Not assessed", "The clause was outside the selected scan scope."),
+            ("Not assessed", "The clause was outside the scan scope, or no file could be analyzed."),
             ("Insufficient evidence", "The available files do not support a reliable conclusion."),
         ]
         rows = [
@@ -1783,7 +1785,13 @@ class PDFReportGenerator:
         ]))
         return card
 
-    def _coverage_table(self, findings: List[Dict[str, Any]], clauses: List[Dict[str, Any]]) -> LongTable:
+    def _coverage_table(
+        self,
+        findings: List[Dict[str, Any]],
+        clauses: List[Dict[str, Any]],
+        audit_meta: Dict[str, Any],
+        files_scanned: int,
+    ) -> LongTable:
         grouped: Dict[str, List[Dict[str, Any]]] = {}
         finding_ids = {
             id(finding): (_clean(finding.get("finding_id")) or f"F-{index:03d}")
@@ -1804,7 +1812,12 @@ class PDFReportGenerator:
                 (SEVERITY_RANK.get(_clean(f.get("severity", "medium")).lower(), 2) for f in clause_findings),
                 default=99,
             )
-            result = "Gap detected" if clause_findings else "No gap detected - human validation required"
+            if clause_findings:
+                result = "Gap detected"
+            else:
+                result = clause_state_without_findings(clause_id, audit_meta, files_scanned)
+                if result == NO_GAP:
+                    result += " - human validation required"
             if worst == 0:
                 result = "Gap detected - critical"
             elif worst == 1:
