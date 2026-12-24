@@ -917,6 +917,8 @@ def list_models():
 @click.option("--skip-confirmation", "-y", is_flag=True, help="Skip the confirmation prompt")
 @click.option("--max-cost", type=float, help="Abort if the estimated cost exceeds this many dollars (e.g., --max-cost 1.00)")
 @click.option("--show-details", is_flag=True, help="Show per-file token estimates")
+@click.option("--dry-run", is_flag=True,
+              help="List the files and scope, then stop. Nothing is sent to the AI and no reports are written.")
 @click.option("--passes", type=click.IntRange(1, 5), default=1,
               help="Analyze each file N times and report how often each finding "
                    "recurs. One pass is a sample, not a measurement. A pass already "
@@ -937,10 +939,10 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
           openai_model: Optional[str], claude_code: bool, codex: bool,
           select_clauses: bool, include_clauses: Optional[List[str]],
           exclude_clauses: Optional[List[str]], preset: Optional[str], verbose: bool,
-          skip_confirmation: bool, max_cost: Optional[float], show_details: bool, passes: int, min_severity: str, changed_since: Optional[str], fail_on: Optional[str], ignore: Optional[List[str]],
+          skip_confirmation: bool, max_cost: Optional[float], show_details: bool, dry_run: bool, passes: int, min_severity: str, changed_since: Optional[str], fail_on: Optional[str], ignore: Optional[List[str]],
           open_findings: bool, show_markdown: bool, show_cache_stats: Optional[bool], no_cache: bool):
     """Run a compliance scan of your codebase on your own AI. Reports are written locally."""
-    show_details = show_details or verbose
+    show_details = show_details or verbose or dry_run
     # Arguments first: a mistyped regulation should say so, not report that an
     # agent CLI is missing.
     regulations = _get_scan_regulations(regulation)
@@ -960,13 +962,14 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         # An explicit -o is relative to where the user is standing, like any
         # other CLI path argument - not to the project being scanned.
         output_path = Path(output).expanduser().resolve()
-        output_path.mkdir(parents=True, exist_ok=True)
+        if not dry_run:
+            output_path.mkdir(parents=True, exist_ok=True)
     else:
         # The default lives with the project, so scanning a repo from elsewhere
         # still leaves its reports alongside the code they describe.
         cfg = load_config()
         default_dir = (cfg.get("report", {}).get("output_dir") if cfg else None) or "clausi/reports"
-        output_path = ensure_output_dir(abs_path, default_dir)
+        output_path = ensure_output_dir(abs_path, default_dir, create=not dry_run)
 
     # Label and value on separate lines: an absolute Windows path pushes the
     # one-line form past 80 columns, and Rich then wraps it mid-sentence.
@@ -1077,6 +1080,10 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
     if max_cost is not None and est_cost > max_cost:
         console.print(f"\n[red]Error: Estimated cost ({_money(est_cost)}) exceeds maximum cost ({_money(max_cost)})[/red]")
         sys.exit(EXIT_DID_NOT_RUN)
+
+    if dry_run:
+        console.print("\n[bold]Dry run:[/bold] nothing was sent and no reports were written.")
+        sys.exit(0)
 
     # The estimate is a guess; the ceiling has to hold against real usage too.
     budget = compliance_analyzer.CostBudget(max_cost)

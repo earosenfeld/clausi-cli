@@ -12,7 +12,7 @@ from clausi.utils.emoji import get as emoji, lead
 from clausi.utils.console import console
 
 
-def ensure_output_dir(path: str, output_dir: Optional[str] = None) -> Path:
+def ensure_output_dir(path: str, output_dir: Optional[str] = None, create: bool = True) -> Path:
     """Ensure output directory exists and return its path.
 
     Reports belong with the project that was scanned, so a relative output
@@ -23,6 +23,7 @@ def ensure_output_dir(path: str, output_dir: Optional[str] = None) -> Path:
     Args:
         path: Project path being scanned; relative output dirs resolve here
         output_dir: Optional custom output directory (absolute or relative)
+        create: False only resolves the path, for a run that must write nothing
 
     Returns:
         Path to the output directory
@@ -38,7 +39,8 @@ def ensure_output_dir(path: str, output_dir: Optional[str] = None) -> Path:
     else:
         # Default to clausi/reports to avoid conflicts with an existing reports/
         output_path = project_root / "clausi" / "reports"
-    output_path.mkdir(parents=True, exist_ok=True)
+    if create:
+        output_path.mkdir(parents=True, exist_ok=True)
     return output_path
 
 

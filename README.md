@@ -530,6 +530,7 @@ clausi --help       Show help
 | `--changed-since GIT_REF` | Scan only files changed since this ref's merge base (plus uncommitted and untracked files). For pull requests; findings in other files carry forward and are not counted as fixed |
 | `--fail-on LEVEL` | Exit 1 when any finding is at or above this severity (`low`, `medium`, `high`, `critical`). Reports are still written. For CI gates |
 | `--show-details` | Show per-file token and cost estimates |
+| `--dry-run` | List the files and scope, then stop. Nothing is sent to the AI and no reports are written |
 | `--select-clauses` | Pick clauses interactively before scanning |
 | `--ignore PATTERN` | Ignore files/dirs (can repeat) |
 | `-o, --output PATH` | Output directory |

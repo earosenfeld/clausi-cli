@@ -1184,6 +1184,25 @@ def test_large_local_agent_run_asks_first(tmp_path, monkeypatch):
     assert "calls on your plan" not in skipped.output
 
 
+def test_dry_run_sends_and_writes_nothing(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    cli_module, project = _fake_local_scan(tmp_path, monkeypatch, [])
+
+    def no_scan(**kwargs):
+        raise AssertionError("a dry run must not call the AI")
+
+    monkeypatch.setattr(cli_module.compliance_analyzer, "run_scan", no_scan)
+    before = sorted(project.rglob("*"))
+    for extra in ([], ["-y"], ["-o", str(project / "out")]):
+        result = CliRunner().invoke(cli_module.cli, [
+            "scan", str(project), "-r", "EU-AIA", "--claude-code", "--dry-run", *extra])
+        assert result.exit_code == 0, result.output
+        assert "app.py" in result.output
+        assert "nothing was sent" in result.output
+        assert sorted(project.rglob("*")) == before
+
+
 def test_open_report_finds_what_a_scan_actually_writes(tmp_path, monkeypatch):
     """It searched clausi/<reg>/latest/REMEDIATION.md, which no scan writes any more."""
     from clausi.tui import interactive
