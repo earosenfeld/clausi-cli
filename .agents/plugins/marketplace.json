@@ -1,0 +1,12 @@
+{
+  "name": "clausi",
+  "interface": { "displayName": "Clausi" },
+  "plugins": [
+    {
+      "name": "clausi",
+      "source": { "source": "local", "path": "./plugins/clausi" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "clausi",
+  "description": "Compliance scanning for your codebase, on your own AI",
+  "owner": { "name": "Rosenfeld Labs", "url": "https://clausi.ai" },
+  "plugins": [
+    {
+      "name": "clausi",
+      "source": "./plugins/clausi",
+      "description": "Check a codebase for potential EU AI Act, GDPR, HIPAA, ISO 42001 and SOC 2 gaps, then work through the findings."
+    }
+  ]
+}

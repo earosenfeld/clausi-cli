@@ -1,0 +1,31 @@
+{
+  "name": "clausi",
+  "version": "0.0.1",
+  "description": "Check a codebase for potential EU AI Act, GDPR, HIPAA, ISO 42001 and SOC 2 gaps with the free Clausi CLI, then work through the findings.",
+  "author": { "name": "Rosenfeld Labs", "url": "https://clausi.ai" },
+  "homepage": "https://clausi.ai",
+  "repository": "https://github.com/earosenfeld/clausi-cli",
+  "license": "MIT",
+  "keywords": ["compliance", "eu-ai-act", "gdpr", "hipaa", "soc2", "iso-42001"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Clausi",
+    "shortDescription": "Find compliance gaps in code",
+    "longDescription": "Clausi reads your code clause by clause and flags potential gaps under the EU AI Act, GDPR, HIPAA, ISO/IEC 42001 and SOC 2, each with the file and lines to check and a suggested fix. The free command-line tool runs on your machine with your own AI account, and there is no Clausi server: the files it scans go only to the AI provider you choose. It is an automated first pass for a person to review, not legal advice or a certification.",
+    "developerName": "Rosenfeld Labs",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://clausi.ai",
+    "supportURL": "https://clausi.ai/contact",
+    "privacyPolicyURL": "https://clausi.ai/privacy",
+    "termsOfServiceURL": "https://clausi.ai/terms",
+    "defaultPrompt": [
+      "Scan this project for potential GDPR gaps",
+      "Check this repo against the EU AI Act",
+      "Go through the Clausi findings and help me fix them"
+    ],
+    "brandColor": "#04C7FC",
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/icon.svg"
+  }
+}

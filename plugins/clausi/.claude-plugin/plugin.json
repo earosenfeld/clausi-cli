@@ -1,0 +1,16 @@
+{
+  "name": "clausi",
+  "displayName": "Clausi",
+  "version": "0.0.1",
+  "description": "Check a codebase for potential EU AI Act, GDPR, HIPAA, ISO 42001 and SOC 2 gaps with the free Clausi CLI, then work through the findings.",
+  "author": { "name": "Rosenfeld Labs", "url": "https://clausi.ai" },
+  "homepage": "https://clausi.ai",
+  "repository": "https://github.com/earosenfeld/clausi-cli",
+  "license": "MIT",
+  "keywords": ["compliance", "eu-ai-act", "gdpr", "hipaa", "soc2", "iso-42001"],
+  "icon": "./assets/icon.svg",
+  "documentationUrl": "https://github.com/earosenfeld/clausi-cli#readme",
+  "supportUrl": "https://clausi.ai/contact",
+  "privacyPolicyUrl": "https://clausi.ai/privacy",
+  "termsOfServiceUrl": "https://clausi.ai/terms"
+}
