@@ -23,13 +23,9 @@ A project can define its own in `.clausi/regulations/*.yml`. Nothing else is bui
 
 ## 2. Find the tool
 
-Run `clausi --version`. This skill needs 1.0.5 or newer: older versions have no `--dry-run` and can mark unchecked clauses "compliant". If the command is missing or older, ask before installing or upgrading, then use whichever of these is available:
+Run `clausi --version`. This skill needs 1.0.5 or newer: older versions have no `--dry-run` and can mark unchecked clauses "compliant".
 
-- `uv tool install clausi==1.0.5`
-- `pipx install clausi==1.0.5` (add `--force` to replace an older version)
-- `python -m pip install clausi==1.0.5`, in a virtual environment
-
-It needs Python 3.10 or newer.
+If the command is missing or older, do not install or upgrade it yourself. Tell the user that Clausi 1.0.5 or newer is needed, point them to the install step in this plugin's README (https://github.com/earosenfeld/clausi-cli/tree/master/plugins/clausi#install), and stop until they say it is ready.
 
 ## 3. Choose whose AI runs it
 
