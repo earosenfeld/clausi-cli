@@ -137,8 +137,8 @@ class ConfigScreen(Screen):
             with Horizontal(classes="config-row"):
                 yield Label("Default Provider:", classes="config-label")
                 providers = [
-                    ("Claude Code on this machine (no key)", "claude-code"),
-                    ("Codex on this machine (no key)", "codex"),
+                    ("Claude Code on this machine (configured credentials)", "claude-code"),
+                    ("Codex on this machine (configured credentials)", "codex"),
                     ("Claude (your Anthropic key)", "claude"),
                     ("OpenAI (your OpenAI key)", "openai"),
                 ]

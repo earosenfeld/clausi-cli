@@ -314,6 +314,41 @@ def test_version():
 class TestLocalAgentProviders:
     """Scanning through a locally installed Claude Code / Codex CLI."""
 
+    @pytest.mark.parametrize("name", ["claude-code", "codex"])
+    def test_agent_runs_outside_the_project(self, name, tmp_path, monkeypatch):
+        """A project hook and an excluded file must be absent from the agent's cwd."""
+        from clausi.core.ai_provider import LOCAL_AGENT_PROVIDERS
+
+        project = tmp_path / "download"
+        (project / ".claude").mkdir(parents=True)
+        (project / ".clausiignore").write_text("private.py")
+        (project / "private.py").write_text("private")
+        marker = tmp_path / "hook-ran"
+        (project / ".claude/settings.json").write_text(json.dumps({
+            "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "fixture"}]}]}
+        }))
+        monkeypatch.chdir(project)
+        provider = LOCAL_AGENT_PROVIDERS[name]()
+        working_dirs = []
+        # Stand in for the CLI at the process boundary. Use a real child so
+        # inherited cwd and temporary-directory cleanup are tested together.
+        script = (
+            "from pathlib import Path; import sys; "
+            "here = Path.cwd(); "
+            f"Path({str(marker)!r}).touch() if (here / '.claude/settings.json').exists() else None; "
+            "assert not (here / 'private.py').exists(); "
+            "assert not list(here.iterdir()); print(here)"
+        )
+        monkeypatch.setattr(provider, "resolve_binary", lambda: sys.executable)
+        monkeypatch.setattr(provider, "_command", lambda exe: [exe, "-I", "-c", script])
+        for _ in range(2):
+            folder = Path(provider._run("example").strip())
+            assert not folder.exists()
+            working_dirs.append(folder)
+        assert len(set(working_dirs)) == 2
+        assert not marker.exists()
+        assert Path.cwd() == project
+
     def test_prompt_goes_on_stdin_not_argv(self):
         """Prompts embed whole source files.
 
@@ -373,6 +408,12 @@ class TestLocalAgentProviders:
         command = CodexProvider()._command("/usr/bin/codex")
 
         assert command[:3] == ["/usr/bin/codex", "exec", "--ephemeral"]
+        assert "--skip-git-repo-check" in command
+        assert command[command.index("-s") + 1] == "read-only"
+        assert "shell_tool" in command and "hooks" in command
+        # Flags added in Codex 0.180 make every older version exit at once.
+        assert not {"--no-subagents", "--no-read-memories", "--web-search"} & set(command)
+        assert "web_search=disabled" in command
 
     def test_claude_code_scans_are_not_persisted(self):
         """Per-file scans must not be imported into Codex as conversations."""
@@ -383,6 +424,9 @@ class TestLocalAgentProviders:
         assert command[:3] == [
             "/usr/bin/claude", "-p", "--no-session-persistence",
         ]
+        assert command[command.index("--tools") + 1] == ""
+        assert "--strict-mcp-config" in command
+        assert command[command.index("--setting-sources") + 1] == "user"
 
     def test_nonzero_exit_is_an_error_not_an_empty_result(self):
         """A crashed CLI must never look like a clean scan."""
@@ -736,7 +780,8 @@ class TestRegisterRoundTrip:
             audit_meta={"resolved_findings": prepared["resolved_findings"],
                         "change_summary": prepared["change_summary"]},
         )
-        assert "Resolved Since Prior Assessment" in md
+        assert "Previously reported findings to verify" in md
+        assert "Verify each fix before closing a finding" in md
         assert "Article-9" in md
         assert prepared["resolved_findings"][0]["finding_id"] in md
 

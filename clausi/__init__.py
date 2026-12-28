@@ -1,6 +1,6 @@
-"""Clausi - AI compliance auditing CLI."""
+"""Clausi - CLI for potential compliance gaps."""
 
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 __author__ = "Clausi"
 __email__ = "support@clausi.ai"
 

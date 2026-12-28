@@ -110,7 +110,7 @@ class ClausInteractiveTUI:
 
     def run(self):
         """Run the interactive session."""
-        console.print("\n[bold cyan]Clausi[/bold cyan] - AI Compliance Auditing\n")
+        console.print("\n[bold cyan]Clausi[/bold cyan] - Check code for potential compliance gaps\n")
 
         while self.running:
             choice = self.show_main_menu()
@@ -618,12 +618,12 @@ class ClausInteractiveTUI:
         """Which of the user's own AIs runs the work: an installed agent CLI or an API key.
 
         Returns "claude-code", "codex", "claude", "openai", or None if cancelled.
-        Agent CLIs already on this machine come first: they need no key.
+        Agent CLIs already on this machine come first and use their configured credentials.
         """
         from clausi.core.ai_provider import LOCAL_AGENT_PROVIDERS
 
         options = [
-            (f"{local_cls.friendly_name} on this machine (no API key, runs on your plan)", name)
+            (f"{local_cls.friendly_name} on this machine (configured credentials and billing)", name)
             for name, local_cls in LOCAL_AGENT_PROVIDERS.items() if local_cls.is_available()
         ]
         options += [

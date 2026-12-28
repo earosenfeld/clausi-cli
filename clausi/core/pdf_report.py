@@ -38,7 +38,9 @@ from clausi.core.markdown_report import (
     REPORT_VERSION,
     SEVERITY_RANK,
     _apply_back_compat_defaults,
-    _calculate_audit_readiness,
+    _failed_files,
+    _review_summary,
+    _severity_filtered,
     _calculate_top_risk_themes,
     _real_findings,
     calculate_impact_score,
@@ -443,42 +445,6 @@ def _git_provenance(project_path: Optional[Path]) -> Dict[str, str]:
     return result
 
 
-def _status_copy(readiness: Dict[str, Any]) -> Dict[str, str]:
-    if readiness["level"] == "not_ready":
-        return {
-            "label": "MATERIAL GAPS DETECTED",
-            "title": "Hold formal review until these findings are triaged",
-            "body": (
-                f"{readiness['critical_count']} critical finding(s) require an owner, "
-                "a treatment decision, and retained verification evidence."
-                if readiness["critical_count"] else
-                f"{readiness['high_count']} high-severity finding(s) across "
-                f"{readiness.get('high_clause_count', 0)} clauses require an owner, a treatment "
-                "decision, and retained verification evidence."
-            ),
-            "color": "red",
-        }
-    if readiness["level"] == "partial":
-        return {
-            "label": "HIGH-PRIORITY GAPS DETECTED",
-            "title": "Proceed only with an approved remediation plan",
-            "body": (
-                f"{readiness['high_count']} high-severity finding(s) should be triaged "
-                "and assigned before review."
-            ),
-            "color": "orange",
-        }
-    return {
-        "label": "NO MATERIAL GAPS DETECTED",
-        "title": "Human validation is still required",
-        "body": (
-            "The automated scan did not flag critical or high-severity gaps in this scope. "
-            "This is not a compliance determination."
-        ),
-        "color": "green",
-    }
-
-
 class PDFReportGenerator:
     """Generate the stakeholder PDF written beside Clausi's Markdown reports."""
 
@@ -605,8 +571,7 @@ class PDFReportGenerator:
         clause_titles = {
             _clean(clause.get("id")): _clean(clause.get("title")) for clause in clauses
         }
-        readiness = _calculate_audit_readiness(real_findings)
-        status = _status_copy(readiness)
+        status = _review_summary(real_findings, audit_meta, files_scanned, all_clauses)
         generated = _display_timestamp(audit_meta.get("timestamp"))
         provenance = _git_provenance(project_path)
         recorded_provenance = audit_meta.get("provenance") or {}
@@ -637,7 +602,6 @@ class PDFReportGenerator:
             files_scanned,
             clauses,
             clause_titles,
-            readiness,
             status,
             generated,
             provenance,
@@ -659,8 +623,7 @@ class PDFReportGenerator:
         files_scanned: int,
         clauses: List[Dict[str, Any]],
         clause_titles: Dict[str, str],
-        readiness: Dict[str, Any],
-        status: Dict[str, str],
+        status: Dict[str, Any],
         generated: str,
         provenance: Dict[str, str],
         pack_metadata: Dict[str, Any],
@@ -679,9 +642,7 @@ class PDFReportGenerator:
         story.extend(self._cover(
             project_name,
             regulation,
-            files_scanned,
             total,
-            readiness,
             status,
             generated,
             provenance,
@@ -690,12 +651,11 @@ class PDFReportGenerator:
         story.append(PageBreak())
 
         story.extend([
-            Paragraph("EXECUTIVE DECISION", self.styles["eyebrow"]),
-            self._section_heading("Assessment decision brief", "executive-decision"),
+            Paragraph("EXECUTIVE SUMMARY", self.styles["eyebrow"]),
+            self._section_heading("Review priorities", "executive-decision"),
             Paragraph(
-                "This page answers what was assessed, what requires attention, and what "
-                "management should do next. It is an automated source-code assessment, "
-                "not a certification or legal determination.",
+                "Check potential issues against the code and review the limits of the scan. "
+                "An automated scan cannot establish compliance.",
                 self.styles["body"],
             ),
             Spacer(1, 3 * mm),
@@ -704,8 +664,8 @@ class PDFReportGenerator:
             self._metrics_table([
                 (str(total), "TOTAL FINDINGS"),
                 (str(material), "CRITICAL + HIGH"),
-                (str(clauses_with_gaps), "CLAUSES WITH GAPS"),
-                (str(files_scanned), "FILES ANALYZED"),
+                (str(clauses_with_gaps), "CLAUSES FLAGGED"),
+                (str(status["analyzed"]), "FILES ANALYZED"),
             ]),
             Spacer(1, 5 * mm),
             self._executive_overview(counts, themes, clause_titles, findings),
@@ -734,6 +694,7 @@ class PDFReportGenerator:
                 regulation,
                 generated,
                 files_scanned,
+                status["analyzed"],
                 len(clauses),
                 audit_meta.get("provider"),
                 audit_meta.get("model"),
@@ -783,11 +744,7 @@ class PDFReportGenerator:
                 if offset + register_page_size < len(findings):
                     story.append(PageBreak())
         else:
-            story.append(self._empty_state(
-                "No gaps were flagged",
-                "No gap was returned for this scope. This is not proof of compliance; "
-                "validate the assessment boundary and supporting evidence.",
-            ))
+            story.append(self._empty_state(status["label"], status["body"]))
 
         story.append(PageBreak())
         story.extend([
@@ -806,10 +763,7 @@ class PDFReportGenerator:
                 if index < len(findings):
                     story.append(PageBreak())
         else:
-            story.append(self._empty_state(
-                "No detailed findings",
-                "No gaps were returned for this scan scope. Review the selected clauses, scanned files, and provider output before relying on the result.",
-            ))
+            story.append(self._empty_state("No detailed findings", status["body"]))
 
         if clauses:
             story.append(PageBreak())
@@ -861,10 +815,8 @@ class PDFReportGenerator:
         self,
         project_name: str,
         regulation: str,
-        files_scanned: int,
         total: int,
-        readiness: Dict[str, Any],
-        status: Dict[str, str],
+        status: Dict[str, Any],
         generated: str,
         provenance: Dict[str, str],
         pack_metadata: Dict[str, Any],
@@ -890,7 +842,7 @@ class PDFReportGenerator:
             Spacer(1, 11 * mm),
             self._cover_status(status),
             Spacer(1, 9 * mm),
-            self._cover_metrics(files_scanned, total, readiness),
+            self._cover_metrics(total, status),
             Spacer(1, 19 * mm),
             Paragraph(
                 "CUSTOMER REVIEW COPY",
@@ -931,20 +883,13 @@ class PDFReportGenerator:
         ]))
         return table
 
-    def _cover_status(self, status: Dict[str, str]) -> Table:
-        accent, background = {
-            "red": (RED, RED_BG),
-            "orange": (ORANGE, ORANGE_BG),
-            "green": (GREEN, GREEN_BG),
-        }[status["color"]]
+    def _cover_status(self, status: Dict[str, Any]) -> Table:
+        accent, background = (RED, RED_BG) if status["urgent"] else (ORANGE, ORANGE_BG)
         label = Paragraph(
             f'<font color="{accent.hexval()}"><b>{_safe(status["label"])}</b></font>',
             self.styles["cover_meta"],
         )
         body = Paragraph(_safe(status["title"]), self.styles["small_bold"])
-        # 54mm forced "HIGH-PRIORITY GAPS DETECTED" onto two cramped lines on
-        # the cover; the verdict is the first thing a reader sees and should
-        # not wrap.
         table = Table([[label, body]], colWidths=[62 * mm, CONTENT_WIDTH - 62 * mm])
         table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), background),
@@ -957,12 +902,12 @@ class PDFReportGenerator:
         ]))
         return table
 
-    def _cover_metrics(self, files: int, total: int, readiness: Dict[str, Any]) -> Table:
+    def _cover_metrics(self, total: int, status: Dict[str, Any]) -> Table:
         data = []
         for value, label in (
-            (files, "FILES SCANNED"),
+            (status["analyzed"], "FILES ANALYZED"),
             (total, "FINDINGS"),
-            (readiness["critical_count"], "CRITICAL"),
+            (status["critical_count"], "CRITICAL"),
         ):
             data.append([
                 Paragraph(f"<b>{value}</b>", self.styles["metric_value"]),
@@ -981,10 +926,8 @@ class PDFReportGenerator:
         ]))
         return table
 
-    def _status_callout(self, status: Dict[str, str]) -> Table:
-        accent, background = {
-            "red": (RED, RED_BG), "orange": (ORANGE, ORANGE_BG), "green": (GREEN, GREEN_BG)
-        }[status["color"]]
+    def _status_callout(self, status: Dict[str, Any]) -> Table:
+        accent, background = (RED, RED_BG) if status["urgent"] else (ORANGE, ORANGE_BG)
         content = [
             Paragraph(
                 f'<font color="{accent.hexval()}"><b>{_safe(status["label"])}</b></font>',
@@ -1133,7 +1076,7 @@ class PDFReportGenerator:
     def _themes_chart(self, themes: List[Dict[str, Any]], titles: Dict[str, str],
                        width: float) -> Any:
         if not themes:
-            return self._empty_state("No grouped risks", "No risk themes were available.")
+            return self._empty_state("No grouped risks", "No risk themes were available.", width)
         rows = []
         for theme in themes:
             name = titles.get(_clean(theme["name"]), _clean(theme["name"]))
@@ -1216,7 +1159,7 @@ class PDFReportGenerator:
         changes = audit_meta.get("change_summary") or {}
         baseline = bool(audit_meta.get("comparison_baseline", not changes))
         if baseline:
-            detail = "Baseline assessment - all current findings are new; future scans will compare against this snapshot."
+            detail = "This scan provides a baseline for comparison with future scans."
         else:
             detail = (
                 f"{changes.get('new', 0)} new | {changes.get('changed', 0)} changed | "
@@ -1332,6 +1275,7 @@ class PDFReportGenerator:
         regulation: str,
         generated: str,
         files_scanned: int,
+        files_analyzed: int,
         clauses_scanned: int,
         provider: Any,
         model: Any,
@@ -1356,11 +1300,11 @@ class PDFReportGenerator:
             ("Regulation pack", f"{regulation} - version {pack_version}"),
             ("Pack dates", f"Effective {effective_date}; updated {last_updated}"),
             ("Generated", generated),
-            ("Files discovered / analyzed", f"{audit_meta.get('files_discovered', files_scanned)} / {files_scanned}"),
+            ("Files selected / analyzed", f"{files_scanned} / {files_analyzed}"),
             ("Files ignored", str(audit_meta.get("files_ignored", 0))),
-            ("Analyzed file types", type_summary),
-            ("Analyzed source size", byte_summary),
-            ("Clauses evaluated", str(clauses_scanned) if clauses_scanned else "Not recorded"),
+            ("Discovered file types", type_summary),
+            ("Discovered source size", byte_summary),
+            ("Clauses in pack", str(clauses_scanned) if clauses_scanned else "Not recorded"),
             ("Scope boundary", _scope_boundary(audit_meta)),
             ("AI provider / model", f"{_clean(provider) or 'Not recorded'} / {_clean(model) or 'Not recorded'}"),
             ("Regulation pack SHA-256", pack_hash),
@@ -1409,8 +1353,8 @@ class PDFReportGenerator:
                 "likelihood, impact, and risk acceptance require human calibration.",
             ),
             (
-                "No-gap result",
-                "No finding means no gap was detected in this scope; it does not establish compliance.",
+                "Missing findings",
+                "An empty result can reflect a limited scope, a failed analysis or a filter. Check coverage.",
             ),
             (
                 "Point-in-time evidence",
@@ -1436,10 +1380,12 @@ class PDFReportGenerator:
 
     def _coverage_legend(self) -> Table:
         states = [
-            ("Gap detected", "One or more findings are mapped to the clause."),
-            ("No gap detected", "No finding was returned; human validation remains required."),
+            ("Potential gap", "A reviewer should check the findings mapped to this clause."),
+            ("No gap detected", "Nothing was flagged in the examined scope. Human review is still required."),
             ("Not assessed", "The clause was outside the scan scope, or no file could be analyzed."),
             ("Insufficient evidence", "The available files do not support a reliable conclusion."),
+            ("Partial coverage", "Only part of the code or evidence could be assessed."),
+            ("Severity filtered", "The report omits findings below the selected severity."),
         ]
         rows = [
             [Paragraph(_safe(state), self.styles["small_bold"]), Paragraph(_safe(meaning), self.styles["table_cell"])]
@@ -1469,13 +1415,20 @@ class PDFReportGenerator:
         coverage = audit_meta.get("coverage") or {}
         unsupported = coverage.get("skipped_unsupported_extension") or {}
         excluded_dirs = coverage.get("skipped_excluded_directories") or {}
+        symlinks = coverage.get("skipped_symlinks") or []
         unreadable = coverage.get("unreadable") or []
         ignored = audit_meta.get("ignored_files") or []
         truncated = audit_meta.get("truncated_files") or []
-        failed = audit_meta.get("failed_files") or []
+        failed = _failed_files(audit_meta)
         not_assessed = audit_meta.get("not_assessed") or []
 
         rows = []
+        if _severity_filtered(audit_meta):
+            rows.append(("Severity filter", f"Findings below {audit_meta['min_severity']} are hidden"))
+        if audit_meta.get("clauses_include") or audit_meta.get("clauses_exclude"):
+            rows.append(("Clause selection", "See the traceability matrix for the scope of each clause"))
+        if symlinks:
+            rows.append(("Skipped symbolic links", f"{len(symlinks)} skipped. See scan_manifest.json for paths."))
         if unsupported:
             total = sum(unsupported.values())
             top = ", ".join(f"{ext} ({n})" for ext, n in list(unsupported.items())[:6])
@@ -1503,8 +1456,7 @@ class PDFReportGenerator:
         if failed:
             rows.append((
                 "Failed during analysis",
-                f"{len(failed)} file(s) returned an error from the AI provider and produced "
-                "no findings",
+                f"{len(failed)} file(s) produced no usable result",
             ))
 
         if not_assessed:
@@ -1518,7 +1470,7 @@ class PDFReportGenerator:
             rows.append((
                 "Clauses not assessed",
                 f"{len(not_assessed)} clause/file pair(s) the analysis declined to judge "
-                f"- {detail}. An abstention is not a pass; nothing was concluded",
+                f"- {detail}. These pairs need human review.",
             ))
 
         if not rows:
@@ -1813,15 +1765,15 @@ class PDFReportGenerator:
                 default=99,
             )
             if clause_findings:
-                result = "Gap detected"
+                result = "Potential gap"
             else:
                 result = clause_state_without_findings(clause_id, audit_meta, files_scanned)
                 if result == NO_GAP:
                     result += " - human validation required"
             if worst == 0:
-                result = "Gap detected - critical"
+                result = "Potential gap - critical"
             elif worst == 1:
-                result = "Gap detected - high"
+                result = "Potential gap - high"
             # One ID per line, in a column wide enough for a whole ID: a
             # comma-joined list wrapped mid-token ("CL-EUAIA-ARTICL / E10-...") into an unreadable block.
             ids = "<br/>".join(
@@ -1889,11 +1841,11 @@ class PDFReportGenerator:
         ]))
         return table
 
-    def _empty_state(self, title: str, body: str) -> Table:
+    def _empty_state(self, title: str, body: str, width: float = CONTENT_WIDTH) -> Table:
         table = Table([[[
             Paragraph(_safe(title), self.styles["h3"]),
             Paragraph(_safe(body), self.styles["body"]),
-        ]]], colWidths=[CONTENT_WIDTH])
+        ]]], colWidths=[width])
         table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), SLATE_50),
             ("BOX", (0, 0), (-1, -1), 0.6, SLATE_200),

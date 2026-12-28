@@ -1,8 +1,14 @@
+import csv
+import json
+import os
 from pathlib import Path
 
 import yaml
 
+from clausi.core.cache import LocalCache
+from clausi.core.compliance_analyzer import run_scan
 from clausi.core.finding_lifecycle import commit_lifecycle, prepare_findings
+from clausi.core.remediation_register import read_customer_edits, save_remediation_register
 
 
 def _finding(explanation="Missing review gate", severity="high"):
@@ -16,6 +22,134 @@ def _finding(explanation="Missing review gate", severity="high"):
         "recommended_solution": "Add an approval gate",
         "confidence": 0.92,
     }
+
+
+def _write_reports(project, findings, **kwargs):
+    reports = project / "clausi" / "reports"
+    result = prepare_findings(findings, "EU-AIA", project, reports, **kwargs)
+    save_remediation_register(findings, reports)
+    commit_lifecycle(result)
+    return result
+
+
+def _update_yaml(project, finding_id, **values):
+    path = project / ".clausi" / "remediation.yml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["findings"][finding_id].update(values)
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _write_register(project, rows):
+    path = project / "clausi" / "reports" / "remediation_register.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
+def test_yaml_edits_survive_an_untouched_register(tmp_path):
+    first = _write_reports(tmp_path, [_finding()])
+    fid = first["findings"][0]["finding_id"]
+    _update_yaml(tmp_path, fid, owner="Privacy", status="In progress",
+                 ticket="GRC-42", reviewer_notes="A private note")
+
+    for _ in range(2):
+        result = _write_reports(tmp_path, [_finding()])
+        finding = result["findings"][0]
+        assert finding["owner"] == "Privacy"
+        assert finding["status"] == "In progress"
+        assert finding["ticket"] == "GRC-42"
+        assert finding["reviewer_notes"] == "A private note"
+        snapshot = result["snapshot_path"].read_text(encoding="utf-8")
+        assert "A private note" not in snapshot
+        assert "GRC-42" not in snapshot
+
+
+def test_register_merges_per_field_and_preserves_missing_columns(tmp_path):
+    initial = dict(_finding(), ticket="GRC-12", target_date="2027-01-01",
+                   reviewer_notes="Review requested", owner="Engineering")
+    fid = _write_reports(tmp_path, [initial])["findings"][0]["finding_id"]
+    _update_yaml(tmp_path, fid, owner="Privacy", ticket="GRC-45", status="In progress")
+    _write_register(tmp_path, [{
+        "Finding ID": fid, "Owner": "Engineering", "Ticket": "GRC-67",
+        "Status": "Open", "Reviewer Notes": "",
+    }])
+    finding = _write_reports(tmp_path, [_finding()])["findings"][0]
+    assert finding["owner"] == "Privacy"
+    assert finding["status"] == "In progress"
+    assert finding["ticket"] == "GRC-67"
+    assert finding["reviewer_notes"] == ""
+    assert finding["target_date"] == "2027-01-01"
+    assert finding["treatment"] == initial["recommended_solution"]
+
+
+def test_short_register_row_does_not_clear_unwritten_cells(tmp_path):
+    first = dict(_finding(), ticket="GRC-12", reviewer_notes="Keep this note")
+    fid = _write_reports(tmp_path, [first])["findings"][0]["finding_id"]
+    register = tmp_path / "clausi" / "reports" / "remediation_register.csv"
+    register.write_text(
+        f"Finding ID,Owner,Ticket,Reviewer Notes\n{fid},Privacy\n", encoding="utf-8"
+    )
+    finding = _write_reports(tmp_path, [_finding()])["findings"][0]
+    assert finding["owner"] == "Privacy"
+    assert finding["ticket"] == "GRC-12"
+    assert finding["reviewer_notes"] == "Keep this note"
+
+
+def test_cleared_cells_remain_blank_after_register_regeneration(tmp_path):
+    initial = dict(_finding(), owner="Privacy", status="In progress", ticket="GRC-1",
+                   target_date="2027-01-01", reviewer_notes="Review requested")
+    fid = _write_reports(tmp_path, [initial])["findings"][0]["finding_id"]
+    _write_register(tmp_path, [{
+        "Finding ID": fid, "Owner": "", "Target Date": "", "Ticket": "",
+        "Reviewer Notes": "", "Treatment": "", "Status": "",
+    }])
+    for _ in range(2):
+        result = _write_reports(tmp_path, [dict(_finding(), responsible_party="Engineering")])
+        edits = read_customer_edits(result["snapshot_path"].parent)[fid]
+        assert len(edits) == 6
+        assert set(edits.values()) == {""}
+        assert result["findings"][0]["recommended_solution"]
+
+
+def test_missing_and_carried_findings_retain_last_register_edits(tmp_path):
+    other = dict(_finding(), file_path="src/other.py")
+    first = _write_reports(tmp_path, [_finding(), other])
+    missing, carried = [f["finding_id"] for f in first["findings"]]
+    _write_register(tmp_path, [
+        {"Finding ID": missing, "Owner": "Review", "Status": "Verified"},
+        {"Finding ID": carried, "Owner": "Privacy", "Status": "In progress"},
+        {"Finding ID": "unknown", "Owner": "Other", "Status": "Open"},
+    ])
+    partial = _write_reports(tmp_path, [], scanned_paths=["src/model.py"])
+    assert partial["resolved_findings"][0]["owner"] == "Review"
+    assert partial["resolved_findings"][0]["last_status"] == "Verified"
+    assert partial["snapshot"]["findings"][carried]["status"] == "In progress"
+    assert "unknown" not in partial["remediation_store"]["findings"]
+    full = _write_reports(tmp_path, [_finding(), dict(_finding(), file_path="src/other.py")])
+    assert full["findings"][0]["status"] == "Reopened"
+    assert full["findings"][1]["owner"] == "Privacy"
+    assert full["findings"][1]["status"] == "In progress"
+
+
+def test_legacy_snapshot_preserves_yaml_and_detects_a_newer_register(tmp_path):
+    for source in ("yaml", "csv"):
+        project = tmp_path / source
+        first = _write_reports(project, [_finding()])
+        fid = first["findings"][0]["finding_id"]
+        snapshot = first["snapshot"]
+        snapshot["findings"][fid].pop("register_hashes", None)
+        path = first["snapshot_path"]
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        register = path.parent / "remediation_register.csv"
+        os.utime(register, (100, 100))
+        os.utime(path, (200, 200))
+        if source == "csv":
+            _write_register(project, [{"Finding ID": fid, "Owner": "Privacy"}])
+        else:
+            _update_yaml(project, fid, owner="Privacy")
+        assert _write_reports(project, [_finding()])["findings"][0]["owner"] == "Privacy"
 
 
 def test_stable_id_and_scan_comparison(tmp_path: Path):
@@ -178,3 +312,119 @@ def test_partial_scan_does_not_resolve_findings_it_did_not_look_at(tmp_path: Pat
     full = prepare_findings([other], "EU-AIA", project, output)
     assert other["change_status"] == "unchanged"
     assert full["change_summary"]["resolved"] == 0
+
+
+class _PartialProvider:
+    name = "synthetic"
+    model = "synthetic"
+
+    def estimate_cost(self, *args):
+        return 0
+
+    def analyze_code(self, regulation, clauses, file_path, code):
+        if file_path == "failed.py":
+            raise RuntimeError("fixture failure")
+        if code == "abstain":
+            return {"findings": [], "not_assessed": [{"clause_id": "Article-14"}]}
+        if code == "hidden":
+            return {"findings": [{
+                "clause_id": "Article-14", "severity": "low",
+                "line_start": 10, "line_end": 18,
+            }]}
+        return {"findings": []}
+
+
+def test_only_missing_findings_in_the_assessed_scope_can_close(tmp_path):
+    files = [
+        {"path": "failed.py", "content": "error"},
+        {"path": "truncated.py", "content": "too much source"},
+        {"path": "abstain.py", "content": "abstain"},
+        {"path": "hidden.py", "content": "hidden"},
+        {"path": "clear.py", "content": "source"},
+    ]
+    previous = [dict(_finding(), file_path=f["path"]) for f in files]
+    previous.extend([
+        dict(_finding(), file_path="ignored.py"),
+        dict(_finding(), file_path="clear.py", clause_id="Article-15"),
+        dict(_finding(), file_path="abstain.py", clause_id="Article-9"),
+        dict(_finding(), file_path="hidden.py", location="lines 99-102"),
+    ])
+    _write_reports(tmp_path, previous)
+    result = run_scan(
+        files, "EU AI Act", [{"id": "Article-14"}, {"id": "Article-15"}, {"id": "Article-9"}],
+        _PartialProvider(), LocalCache(cache_dir=tmp_path),
+        clauses_exclude=["Article-15"], max_file_chars=8, min_severity="high",
+    )
+    assert set(result["analyzed_paths"]) == {"truncated.py", "abstain.py", "hidden.py", "clear.py"}
+    assert result["clause_ids"] == ["Article-14", "Article-9"]
+    assert result["filtered_count"] == 1
+    assert result["findings"] == []
+    partial = _write_reports(tmp_path, result["findings"], scan_result=result)
+    expected = {previous[4]["finding_id"], previous[7]["finding_id"], previous[8]["finding_id"]}
+    assert set(partial["resolved_ids"]) == expected
+    assert set(partial["snapshot"]["findings"]) == {f["finding_id"] for f in previous} - expected
+
+    # A later full run can resolve the carried findings without counting old ones twice.
+    full = _write_reports(tmp_path, [], scan_result={
+        "analyzed_paths": [f["file_path"] for f in previous],
+        "clause_ids": ["Article-14", "Article-15", "Article-9"],
+    })
+    assert set(full["resolved_ids"]) == set(partial["snapshot"]["findings"])
+
+
+def test_empty_analysis_or_missing_filter_detail_never_closes_prior_ids(tmp_path):
+    first = _write_reports(tmp_path, [_finding()])
+    for extra in ({"analyzed_paths": []}, {"clause_ids": []}, {"filtered_count": 1}):
+        partial = _write_reports(tmp_path, [], scan_result={
+            "analyzed_paths": ["src/model.py"], "clause_ids": ["Article-14"], **extra,
+        })
+        assert partial["resolved_ids"] == []
+        assert partial["snapshot"]["findings"] == first["snapshot"]["findings"]
+
+
+def test_cached_abstention_stays_with_the_current_file(tmp_path):
+    cache = LocalCache(cache_dir=tmp_path)
+    for name in ("first.py", "second.py"):
+        result = run_scan(
+            [{"path": name, "content": "abstain"}], "EU AI Act",
+            [{"id": "Article-14"}], _PartialProvider(), cache,
+        )
+        assert result["not_assessed"][0]["file_path"] == name
+        assert result["clause_ids"] == ["Article-14"]
+        assert result["analyzed_paths"] == [name]
+        assert result["filtered_count"] == 0
+    assert result["cache_stats"]["cache_hits"] == 1
+
+
+def test_later_pass_cannot_hide_an_abstention_from_a_cached_first_pass(tmp_path):
+    class _Followup(_PartialProvider):
+        def analyze_code(self, *args):
+            return {"findings": []}
+
+    cache = LocalCache(cache_dir=tmp_path)
+    clauses = [{"id": "Article-14"}]
+    run_scan([{"path": "initial.py", "content": "abstain"}], "EU AI Act", clauses,
+             _PartialProvider(), cache)
+    result = run_scan([{"path": "new.py", "content": "abstain"}], "EU AI Act", clauses,
+                      _Followup(), cache, passes=3)
+    assert result["cache_stats"]["passes_reused"] == 1
+    assert [entry["file_path"] for entry in result["not_assessed"]] == ["new.py"]
+
+
+def test_similar_file_names_are_not_evidence_for_an_ignored_path(tmp_path):
+    _write_reports(tmp_path, [_finding()])
+    partial = _write_reports(tmp_path, [], scan_result={
+        "analyzed_paths": ["src/MODEL.py"], "clause_ids": ["Article-14"],
+    })
+    assert not partial["resolved_ids"]
+
+
+def test_switching_frameworks_does_not_resolve_or_reuse_other_framework_ids(tmp_path):
+    first = _write_reports(tmp_path, [_finding(), dict(_finding(), file_path="other.py")])
+    current = prepare_findings(
+        [_finding()], "GDPR", tmp_path, first["snapshot_path"].parent,
+        scan_result={"analyzed_paths": ["src/model.py", "other.py"], "clause_ids": ["Article-14"]},
+    )
+    assert current["resolved_ids"] == []
+    assert current["findings"][0]["finding_id"].startswith("CL-GDPR-")
+    assert current["is_baseline"]

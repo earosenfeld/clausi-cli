@@ -9,9 +9,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from clausi.core.ai_provider import (
     EST_OUTPUT_TOKENS_PER_CALL,
+    MAX_ANALYSIS_TOKENS,
     AIProvider,
     AIProviderError,
     analysis_fingerprint,
+    build_prompt,
     estimate_tokens,
     prompt_overhead_tokens,
 )
@@ -324,63 +326,77 @@ class CostBudgetExceeded(AIProviderError):
     """Raised instead of making a call that would push spend past --max-cost."""
 
 
+def worst_case_cost(provider: AIProvider, regulation: str, clauses: List[Dict[str, Any]],
+                    file_path: str, content: str) -> float:
+    """The most one analysis call can cost.
+
+    A token is never shorter than one byte, and MAX_ANALYSIS_TOKENS caps the
+    reply. Input is priced both plain and as a cache write; the dearer wins.
+    """
+    prompt = build_prompt(regulation, clauses, file_path, content)
+    input_tokens = len(prompt.encode("utf-8", "replace")) + 1000  # plus message wrapping
+    return max(
+        provider.estimate_cost(input_tokens, MAX_ANALYSIS_TOKENS),
+        provider.estimate_cost(0, MAX_ANALYSIS_TOKENS, 0, input_tokens),
+    )
+
+
 class CostBudget:
     """Enforces --max-cost against money actually spent, not just the quote.
 
-    The pre-scan estimate is a guess; the provider's real usage is not. Without
-    this, a --max-cost that passes the estimate places no ceiling at all on what
-    a scan can charge. Cache hits cost nothing and are never counted.
+    The pre-scan estimate is a guess, so each call reserves the most it can
+    cost before it starts and settles to its real cost afterwards. Calls that
+    do not fit wait for the ones in flight to settle, and are refused once
+    nothing is left to wait for. Cache hits cost nothing and are never counted.
     """
 
     def __init__(self, limit: Optional[float]):
         self.limit = limit
         self.spent = 0.0
         self.stopped = False
-        self._lock = threading.Lock()
+        self.exceeded = False
+        self._in_flight = 0
+        self._settled = threading.Condition()
 
-    def reserve(self, projected: float) -> None:
-        """Claim room for one call, or raise if it would break the ceiling.
-
-        The claim is added to `spent` immediately, before the call is made.
-        MAX_WORKERS files are in flight at once, so a check that only read the
-        balance would let every worker pass the ceiling together and blow
-        through the limit by up to a full batch of calls.
-        """
+    def reserve(self, worst_case: float) -> None:
+        """Claim room for one call, or raise if it could break the ceiling."""
         if self.limit is None:
             return
-        with self._lock:
-            if self.spent + projected > self.limit:
+        with self._settled:
+            while self.spent + worst_case > self.limit and self._in_flight:
+                self._settled.wait()
+            if self.spent + worst_case > self.limit:
                 self.stopped = True
                 raise CostBudgetExceeded(
                     f"skipped to stay under --max-cost ${self.limit:.2f} "
-                    f"(committed ${self.spent:.2f}, this file ~${projected:.2f})"
+                    f"(${self.spent:.4f} spent, and this file could cost up to ${worst_case:.4f})"
                 )
-            self.spent += projected
+            self.spent += worst_case
+            self._in_flight += 1
 
-    def record(self, projected: float, actual: float) -> None:
-        """Settle a completed call: swap its reservation for what it really cost."""
+    def record(self, worst_case: float, actual: float) -> None:
+        """Settle a call: swap its reservation for what it really cost."""
         if self.limit is None:
             return
-        with self._lock:
-            self.spent += actual - projected
+        with self._settled:
+            self.spent += actual - worst_case
+            self._in_flight -= 1
+            if self.spent > self.limit + 1e-9:
+                self.exceeded = True
+            self._settled.notify_all()
 
 
 def analyze_file(provider: AIProvider, cache: LocalCache, regulation: str,
                   clauses: List[Dict[str, Any]], clause_ids: Optional[List[str]],
                   file_data: Dict[str, Any], budget: Optional["CostBudget"] = None,
-                  projected_cost: float = 0.0, max_file_chars: int = MAX_FILE_CHARS,
+                  max_file_chars: int = MAX_FILE_CHARS,
                   passes: int = 1, pass_workers: int = 1):
     """Analyze a single file, using the cache when possible.
 
     Returns (findings, prompt_tokens, completion_tokens, cost).
     """
     file_path = file_data["path"]
-    content = file_data["content"]
-    if len(content) > max_file_chars:
-        # Record the loss. A truncated file yields findings for only the first
-        # max_file_chars, so "no finding" past the cut means "not examined".
-        file_data["truncated_from"] = len(content)
-    content = scoped_content(content, max_file_chars)
+    content = scoped_content(file_data["content"], max_file_chars)
 
     cache_key = cache.generate_cache_key(
         content, regulation, clauses=clause_ids, provider=provider.name,
@@ -394,8 +410,9 @@ def analyze_file(provider: AIProvider, cache: LocalCache, regulation: str,
         for f in findings:
             f["file_path"] = file_path
             f["cached"] = True
-        # Entries written before abstention shipped have no not_assessed key.
-        return findings, dict(NO_USAGE), entry.get("not_assessed") or []
+        # Identical content in another file reuses this cache entry.
+        abstentions = _remap_not_assessed(entry.get("not_assessed"), file_path)
+        return findings, dict(NO_USAGE), abstentions
 
     cached = cache.get(cache_key)
     if cached is not None:
@@ -410,11 +427,6 @@ def analyze_file(provider: AIProvider, cache: LocalCache, regulation: str,
         if cached is not None:
             return _from_cache(cached)
 
-        # Checked here, inside the miss path: a cache hit costs nothing and
-        # must never be refused for budget reasons.
-        if budget is not None:
-            budget.reserve(projected_cost)
-
         # A default scan already paid for one pass of this exact file. Count it
         # as the first of N instead of buying it again, so asking for more
         # passes after a first look costs only the extra ones.
@@ -426,21 +438,12 @@ def analyze_file(provider: AIProvider, cache: LocalCache, regulation: str,
                 passes=1,
             ))
 
-        try:
-            findings, usage, not_assessed = _analyze_uncached(
-                provider, cache, regulation, clauses, file_path, content, cache_key,
-                passes=passes, seed_pass=seed_pass, pass_workers=pass_workers,
-            )
-        except Exception:
-            # Release the reservation. A failed call produced no findings, and
-            # holding its projection would shrink the ceiling for the files
-            # that can still succeed.
-            if budget is not None:
-                budget.record(projected_cost, 0.0)
-            raise
-        if budget is not None:
-            budget.record(projected_cost, usage["cost"])
-        return findings, usage, not_assessed
+        # The budget is checked inside, per call: a cache hit costs nothing and
+        # must never be refused for budget reasons.
+        return _analyze_uncached(
+            provider, cache, regulation, clauses, file_path, content, cache_key,
+            passes=passes, seed_pass=seed_pass, pass_workers=pass_workers, budget=budget,
+        )
 
 
 def _line_span(finding: Dict[str, Any]):
@@ -519,7 +522,19 @@ def _confidence(finding: Dict[str, Any]) -> float:
         return 0.0
 
 
-def _run_passes(provider, regulation, clauses, file_path, content, count: int, workers: int):
+def _add_usage(provider, totals: Dict[str, Any], result: Dict[str, Any]) -> float:
+    """Add one billed reply to `totals`. Returns what it cost."""
+    counts = {key: result.get(key, 0) or 0 for key in (
+        "prompt_tokens", "completion_tokens", "cache_read_tokens", "cache_write_tokens")}
+    cost = provider.estimate_cost(*counts.values())
+    for key, count in counts.items():
+        totals[key] += count
+    totals["cost"] += cost
+    return cost
+
+
+def _run_passes(provider, regulation, clauses, file_path, content, count: int, workers: int,
+                totals: Dict[str, Any], budget: Optional["CostBudget"] = None):
     """Yield `count` analyses of one file.
 
     In parallel only for a local agent CLI, which has no per-token bill: for an
@@ -529,8 +544,29 @@ def _run_passes(provider, regulation, clauses, file_path, content, count: int, w
     """
     from clausi.core.ai_provider import LocalAgentProvider
 
+    lock = threading.Lock()
+    metered = budget is not None and budget.limit is not None
+    worst_case = worst_case_cost(provider, regulation, clauses, file_path, content) if metered else 0.0
+
     def one():
-        return provider.analyze_code(regulation, clauses, file_path, content)
+        if metered:
+            budget.reserve(worst_case)
+        cost = 0.0
+        try:
+            result = provider.analyze_code(regulation, clauses, file_path, content)
+            with lock:
+                cost = _add_usage(provider, totals, result)
+            return result
+        except AIProviderError as e:
+            # An unusable reply is billed like any other. A call that got no
+            # reply has no usage and releases its whole reservation.
+            if e.usage:
+                with lock:
+                    cost = _add_usage(provider, totals, e.usage)
+            raise
+        finally:
+            if metered:
+                budget.record(worst_case, cost)
 
     if count > 1 and workers > 1 and isinstance(provider, LocalAgentProvider):
         with ThreadPoolExecutor(max_workers=min(workers, count)) as pool:
@@ -545,7 +581,7 @@ def _run_passes(provider, regulation, clauses, file_path, content, count: int, w
 def _analyze_uncached(provider, cache, regulation, clauses, file_path, content,
                        cache_key, passes: int = 1,
                        seed_pass: Optional[Dict[str, Any]] = None,
-                       pass_workers: int = 1):
+                       pass_workers: int = 1, budget: Optional["CostBudget"] = None):
     """Call the provider and cache the result. Caller holds the key lock.
 
     `seed_pass` is an earlier single-pass result for the same content; when
@@ -553,10 +589,17 @@ def _analyze_uncached(provider, cache, regulation, clauses, file_path, content,
     the provider.
     """
     pass_findings = []
-    not_assessed: List[Dict[str, Any]] = []
-    prompt_total = completion_total = 0
-    cache_read_total = cache_write_total = 0
-    cost_total = 0.0
+    abstentions = {}
+
+    def record_abstentions(result):
+        # A later pass cannot erase a coverage gap in an earlier one. Count
+        # each file/clause pair once, even when multiple passes abstained.
+        for entry in _remap_not_assessed(result.get("not_assessed"), file_path):
+            clause_id = canonical_clause_id(entry["clause_id"], clauses)
+            entry["clause_id"] = clause_id
+            abstentions[clause_id] = entry
+
+    totals = dict(NO_USAGE)
     remaining = max(1, passes)
 
     if seed_pass is not None:
@@ -569,11 +612,18 @@ def _analyze_uncached(provider, cache, regulation, clauses, file_path, content,
                 finding.pop(stale, None)
             seeded.append(finding)
         pass_findings.append(seeded)
-        not_assessed = seed_pass.get("not_assessed") or []
+        record_abstentions(seed_pass)
         remaining -= 1
 
-    for result in _run_passes(provider, regulation, clauses, file_path, content,
-                              remaining, pass_workers):
+    results = _run_passes(provider, regulation, clauses, file_path, content,
+                          remaining, pass_workers, totals, budget)
+    try:
+        results = list(results)
+    except Exception as e:
+        e.billed = totals  # earlier passes of this file were still paid for
+        raise
+
+    for result in results:
         remapped = [_remap_finding(raw, file_path) for raw in result["findings"]]
         for finding in remapped:
             canonical = canonical_clause_id(finding["clause_id"], clauses)
@@ -581,25 +631,13 @@ def _analyze_uncached(provider, cache, regulation, clauses, file_path, content,
                 finding["clause_id_reported"] = finding["clause_id"]
                 finding["clause_id"] = canonical
         pass_findings.append(remapped)
-        # Abstentions from the last pass: they describe the same file, and
-        # merging them across passes would double-count the same clause.
-        not_assessed = _remap_not_assessed(result.get("not_assessed"), file_path)
-        for entry in not_assessed:
-            entry["clause_id"] = canonical_clause_id(entry["clause_id"], clauses)
-        prompt_total += result.get("prompt_tokens", 0)
-        completion_total += result.get("completion_tokens", 0)
-        cost_total += provider.estimate_cost(
-            result.get("prompt_tokens", 0), result.get("completion_tokens", 0),
-            result.get("cache_read_tokens", 0), result.get("cache_write_tokens", 0),
-        )
-        cache_read_total += result.get("cache_read_tokens", 0)
-        cache_write_total += result.get("cache_write_tokens", 0)
+        record_abstentions(result)
 
     findings = merge_passes(pass_findings)
+    not_assessed = list(abstentions.values())
 
-    prompt_tokens = prompt_total
-    completion_tokens = completion_total
-    cost = cost_total
+    prompt_tokens = totals["prompt_tokens"]
+    completion_tokens = totals["completion_tokens"]
     for f in findings:
         f["prompt_tokens"] = prompt_tokens
         f["completion_tokens"] = completion_tokens
@@ -608,13 +646,7 @@ def _analyze_uncached(provider, cache, regulation, clauses, file_path, content,
         f["provider"] = provider.name
 
     cache.set(cache_key, {"findings": findings, "not_assessed": not_assessed})
-    return findings, {
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "cost": cost,
-        "cache_read_tokens": cache_read_total,
-        "cache_write_tokens": cache_write_total,
-    }, not_assessed
+    return findings, totals, not_assessed
 
 
 def run_scan(files: List[Dict[str, Any]], regulation: str, clauses: List[Dict[str, Any]],
@@ -626,24 +658,16 @@ def run_scan(files: List[Dict[str, Any]], regulation: str, clauses: List[Dict[st
              max_file_chars: int = MAX_FILE_CHARS,
              passes: int = 1,
              on_progress=None) -> Dict[str, Any]:
-    """Scan all files against one regulation's clauses. Returns
-    {"findings": [...], "token_usage": {...}, "cache_stats": {...}}."""
+    """Return findings, usage and the scope actually analyzed for this regulation."""
     scoped_clauses = select_clauses(clauses, clauses_include, clauses_exclude)
-
-    clause_ids = [c["id"] for c in scoped_clauses] if (clauses_include or clauses_exclude) else None
+    clause_ids = [c["id"] for c in scoped_clauses if c.get("id")]
+    cache_scope = clause_ids if (clauses_include or clauses_exclude) else None
 
     all_findings: List[Dict[str, Any]] = []
     all_not_assessed: List[Dict[str, Any]] = []
-    total_prompt_tokens = 0
-    total_completion_tokens = 0
-    total_cache_read = 0
-    total_cache_write = 0
-    total_cost = 0.0
+    analyzed_paths = set()
+    scan_usage = dict(NO_USAGE)
     errors: List[str] = []
-
-    estimate = estimate_scan(files, regulation, scoped_clauses, provider,
-                              max_file_chars, passes)
-    projected = {f["path"]: f["cost"] for f in estimate["per_file"]}
 
     # Spare capacity goes to running a file's passes side by side, keeping the
     # total in flight at MAX_WORKERS.
@@ -651,10 +675,13 @@ def run_scan(files: List[Dict[str, Any]], regulation: str, clauses: List[Dict[st
 
     def _work(file_data):
         return analyze_file(
-            provider, cache, regulation, scoped_clauses, clause_ids, file_data,
-            budget=budget, projected_cost=projected.get(file_data["path"], 0.0),
-            max_file_chars=max_file_chars, passes=passes, pass_workers=pass_workers,
+            provider, cache, regulation, scoped_clauses, cache_scope, file_data,
+            budget=budget, max_file_chars=max_file_chars, passes=passes, pass_workers=pass_workers,
         )
+
+    def add_usage(usage):
+        for key, amount in (usage or {}).items():
+            scan_usage[key] += amount
 
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, max(1, len(files)))) as executor:
         future_to_file = {executor.submit(_work, fd): fd for fd in files}
@@ -666,18 +693,17 @@ def run_scan(files: List[Dict[str, Any]], regulation: str, clauses: List[Dict[st
                 findings, usage, not_assessed = future.result()
                 all_findings.extend(findings)
                 all_not_assessed.extend(not_assessed)
-                total_prompt_tokens += usage["prompt_tokens"]
-                total_completion_tokens += usage["completion_tokens"]
-                total_cache_read += usage["cache_read_tokens"]
-                total_cache_write += usage["cache_write_tokens"]
-                total_cost += usage["cost"]
+                add_usage(usage)
+                analyzed_paths.add(file_data["path"])
             except AIProviderError as e:
+                add_usage(getattr(e, "billed", None))
                 errors.append(f"{file_data['path']}: {e}")
             except Exception as e:  # noqa: BLE001 - see below
                 # Every API call in this scan is already paid for by the time a
                 # worker raises. An unanticipated error on one file must cost
                 # that file, not the user's entire run and every other file's
                 # findings with it.
+                add_usage(getattr(e, "billed", None))
                 errors.append(
                     f"{file_data['path']}: unexpected {type(e).__name__}: {e}"
                 )
@@ -691,21 +717,26 @@ def run_scan(files: List[Dict[str, Any]], regulation: str, clauses: List[Dict[st
         # degraded report; raising here would lose the report entirely.
         errors.append(f"remediation-effort scoring skipped: {type(e).__name__}: {e}")
 
-    if min_severity in SEVERITY_ORDER:
+    filtered_locations = []
+    filtered_severities = []
+    if min_severity in SEVERITY_ORDER and min_severity != "info":
         min_idx = SEVERITY_ORDER.index(min_severity)
-
-        def _rank(finding):
-            return SEVERITY_ORDER.index(normalize_severity(finding.get("severity")))
-
-        all_findings = [f for f in all_findings if _rank(f) >= min_idx]
+        visible = []
+        for finding in all_findings:
+            if SEVERITY_ORDER.index(normalize_severity(finding.get("severity"))) >= min_idx:
+                visible.append(finding)
+            else:
+                filtered_severities.append(normalize_severity(finding.get("severity")))
+                # Keep enough identity to avoid closing hidden findings. Do
+                # not include their descriptions or snippets in the report.
+                filtered_locations.append({
+                    key: finding.get(key) for key in ("file_path", "clause_id", "location")
+                })
+        all_findings = visible
 
     token_usage = {
-        "prompt_tokens": total_prompt_tokens,
-        "completion_tokens": total_completion_tokens,
-        "total_tokens": total_prompt_tokens + total_completion_tokens,
-        "cost": total_cost,
-        "cache_read_tokens": total_cache_read,
-        "cache_write_tokens": total_cache_write,
+        **scan_usage,
+        "total_tokens": scan_usage["prompt_tokens"] + scan_usage["completion_tokens"],
         "provider": provider.name,
         "model": provider.model,
     }
@@ -713,15 +744,21 @@ def run_scan(files: List[Dict[str, Any]], regulation: str, clauses: List[Dict[st
     truncated = [
         {
             "path": fd["path"],
-            "original_chars": fd["truncated_from"],
+            "original_chars": len(fd["content"]),
             "analyzed_chars": max_file_chars,
         }
         for fd in files
-        if fd.get("truncated_from")
+        if fd["path"] in analyzed_paths and len(fd["content"]) > max_file_chars
     ]
 
     return {
         "findings": all_findings,
+        "analyzed_paths": [f["path"] for f in files if f["path"] in analyzed_paths],
+        "clause_ids": clause_ids,
+        "filtered_count": len(filtered_locations),
+        "filtered_locations": filtered_locations,
+        "filtered_severities": filtered_severities,
+        "failed_count": len(files) - len(analyzed_paths),
         "token_usage": token_usage,
         "cache_stats": cache.stats(),
         "errors": errors,

@@ -503,7 +503,7 @@ def test_coverage_section_reports_abstentions():
     })
     text = "\n".join(md)
     assert "Clauses not assessed" in text
-    assert "abstention is not a pass" in text
+    assert "abstention leaves the result unknown" in text
     assert "X-1" in text
 
 
@@ -847,7 +847,7 @@ def test_local_agent_scan_neither_prompts_nor_quotes_a_price(tmp_path, monkeypat
 
     report = (project / "clausi" / "reports" / "findings.md").read_text(encoding="utf-8")
     assert "$0.0000" not in report
-    assert "Claude Code plan" in report
+    assert "Claude Code billing settings" in report
 
 
 def test_markdown_cost_is_a_dollar_figure_for_metered_providers():
@@ -855,7 +855,7 @@ def test_markdown_cost_is_a_dollar_figure_for_metered_providers():
 
     assert _cost_label({"cost": 0.1234}) == "$0.1234"
     assert _cost_label({"cost": 0.0, "cost_unmetered_by": "Codex"}) == \
-        "Covered by your Codex plan (not metered)"
+        "Check your Codex billing settings. Clausi cannot measure this cost."
 
 
 # --- console glyphs --------------------------------------------------------
@@ -980,6 +980,22 @@ def test_fail_on_exits_1_only_at_or_above_the_threshold(tmp_path, monkeypatch, t
     assert (project / "clausi" / "reports" / "findings.md").exists(), "reports are written either way"
     if exit_code:
         assert "--fail-on" in result.output
+
+
+def test_hidden_finding_is_not_reported_as_a_clear_clause(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    cli_module, project = _fake_local_scan(
+        tmp_path, monkeypatch, [{"clause_id": "Article-14", "severity": "medium"}])
+    result = CliRunner().invoke(cli_module.cli, [
+        "scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache", "--min-severity", "high"])
+
+    assert result.exit_code == 0, result.output
+    reports = project / "clausi" / "reports"
+    assert "below `high` are hidden" in (reports / "findings.md").read_text(encoding="utf-8")
+    matrix = (reports / "traceability_matrix.md").read_text(encoding="utf-8")
+    assert "Severity filtered" in matrix
+    assert "No gap detected" not in matrix
 
 
 def test_github_action_only_passes_flags_the_cli_has():
@@ -1175,13 +1191,13 @@ def test_large_local_agent_run_asks_first(tmp_path, monkeypatch):
     declined = CliRunner().invoke(cli_module.cli, [
         "scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache"], input="n\n")
     assert declined.exit_code == 0
-    assert "up to 2 Claude Code calls" in declined.output
+    assert "2 Claude Code analyses" in declined.output
     assert not (project / "clausi" / "reports" / "findings.md").exists()
 
     skipped = CliRunner().invoke(cli_module.cli, [
         "scan", str(project), "-r", "EU-AIA", "--claude-code", "--no-cache", "-y"])
     assert skipped.exit_code == 0, skipped.output
-    assert "calls on your plan" not in skipped.output
+    assert "Continue?" not in skipped.output
 
 
 def test_dry_run_sends_and_writes_nothing(tmp_path, monkeypatch):
@@ -1365,6 +1381,9 @@ def test_signed_out_agent_says_how_to_fix_it_once(tmp_path, monkeypatch):
     assert "does not look signed in" in result.output
     assert result.output.count("Invalid API key") == 1, result.output
     assert "3 files" in result.output
+    reports = project / "clausi" / "reports"
+    assert "0 of 3 selected" in (reports / "findings.md").read_text(encoding="utf-8")
+    assert "## Not assessed" in (reports / "compliance_report.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("status,message,expected", [
@@ -1505,13 +1524,15 @@ def test_changed_since_scans_only_what_changed(tmp_path, monkeypatch):
     assert "fetch-depth: 0" in bad.output
 
 
-@pytest.mark.parametrize("findings,level", [
-    ([{"clause_id": "A", "severity": "critical"}], "not_ready"),
-    ([{"clause_id": c, "severity": "high"} for c in ("A", "B", "C")], "not_ready"),
-    ([{"clause_id": "A", "severity": "high"}] * 5, "partial"),   # one clause, many lines
-    ([{"clause_id": "A", "severity": "medium"}], "ready"),
+@pytest.mark.parametrize("findings,urgent", [
+    ([{"clause_id": "A", "severity": "critical"}], True),
+    ([{"clause_id": c, "severity": "high"} for c in ("A", "B", "C")], True),
+    ([{"clause_id": "A", "severity": "high"}] * 5, False),   # one clause, many lines
+    ([{"clause_id": "A", "severity": "medium"}], False),
 ])
-def test_material_gaps_do_not_hinge_on_one_critical(findings, level):
-    from clausi.core.markdown_report import _calculate_audit_readiness
+def test_priority_does_not_hinge_on_one_critical(findings, urgent):
+    from clausi.core.markdown_report import _review_summary
 
-    assert _calculate_audit_readiness(findings)["level"] == level
+    summary = _review_summary(findings, {}, 1)
+    assert summary["urgent"] is urgent
+    assert summary["label"] == "Findings to review"

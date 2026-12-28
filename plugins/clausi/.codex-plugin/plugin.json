@@ -1,6 +1,6 @@
 {
   "name": "clausi",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Set up a scan of your code for potential EU AI Act, GDPR, HIPAA, ISO 42001 and SOC 2 gaps with the free Clausi CLI, then work through the findings.",
   "author": { "name": "Rosenfeld Labs", "url": "https://clausi.ai" },
   "homepage": "https://clausi.ai",
@@ -10,8 +10,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Clausi",
-    "shortDescription": "Find compliance gaps in code",
-    "longDescription": "This plugin gives you the right Clausi command to run, then helps you work through the report. Clausi reads your code clause by clause and flags potential gaps under the EU AI Act, GDPR, HIPAA, ISO/IEC 42001 and SOC 2, each with the file and lines to check and a suggested fix. The free command-line tool runs on your machine with your own AI account, and nothing is sent to Clausi: the files it scans go only to the AI provider you choose. It is an automated first pass for a person to review, not legal advice or a certification.",
+    "shortDescription": "Review potential compliance gaps",
+    "longDescription": "Get commands to preview and scan your code for potential gaps under the EU AI Act, GDPR, HIPAA, ISO/IEC 42001 or SOC 2. You run the free Clausi CLI. Your configured AI provider processes the selected source and may charge for usage. Your current coding assistant reviews the report and relevant code, then helps fix findings you choose. Reports and workflow data stay on disk. Clausi receives no scan data. Findings need human review and cannot establish compliance.",
     "developerName": "Rosenfeld Labs",
     "category": "Developer Tools",
     "capabilities": ["Read", "Write"],
@@ -20,7 +20,7 @@
     "privacyPolicyURL": "https://clausi.ai/privacy",
     "termsOfServiceURL": "https://clausi.ai/terms",
     "defaultPrompt": [
-      "Help me scan this project for GDPR gaps",
+      "Help me scan this project for potential GDPR gaps",
       "Set up an EU AI Act scan of this repo",
       "Go through the Clausi findings and help me fix them"
     ],

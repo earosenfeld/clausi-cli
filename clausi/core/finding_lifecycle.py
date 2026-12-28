@@ -11,6 +11,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import yaml
 
+from clausi.core.remediation_register import CUSTOMER_COLUMNS, read_customer_edits
+
 
 REMEDIATION_STATUSES = (
     "Open",
@@ -139,23 +141,32 @@ def _atomic_text(path: Path, content: str) -> None:
     temporary.replace(path)
 
 
+def _register_hash(value: Any) -> str:
+    """Compare exported cells without copying reviewer notes into the snapshot."""
+    text = "" if value is None else str(value).strip().replace("\r\n", "\n")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _apply_register_edits(
-    entry: Dict[str, Any], edits: Optional[Dict[str, str]]
+    entry: Dict[str, Any], edits: Dict[str, str], prior: Dict[str, Any],
+    register_is_newer: bool,
 ) -> Dict[str, Any]:
-    """Fold customer edits from remediation_register.csv into a stored entry.
-
-    The register is regenerated from this store on every scan, so a CSV value
-    that differs from the stored one can only have been typed by a human since
-    the last run - that is the signal we use, and it means editing the YAML
-    directly still works when the CSV was left untouched.
-    """
-    if not edits:
-        return entry
-
+    """An edited CSV cell wins a conflict. Untouched cells leave YAML alone."""
+    hashes = prior.get("register_hashes")
+    if not isinstance(hashes, dict):
+        hashes = {}
     merged = dict(entry)
     for field, value in edits.items():
-        if value == str(entry.get(field) or ""):
-            continue  # unchanged since we wrote it
+        baseline = hashes.get(field)
+        if baseline is None and field == "status" and "status" in prior:
+            baseline = _register_hash(prior["status"])
+        if entry and baseline is not None:
+            if _register_hash(value) == baseline:
+                continue
+        elif field in entry and not register_is_newer:
+            # Legacy snapshots only recorded status. The CLI writes the CSV
+            # before the snapshot, so an older register is probably untouched.
+            continue
         if field == "status" and value:
             # Guard the one field with a controlled vocabulary; a typo here
             # would otherwise silently become the finding's workflow state.
@@ -228,6 +239,43 @@ def _assign_ids(findings: List[Dict[str, Any]], regulation: str,
     return ids
 
 
+def _rechecked_ids(previous, missing, scanned_paths, scan_result):
+    """A finding can disappear only after its file and clause were rechecked."""
+    def scope_path(path):
+        # Case and whitespace can distinguish two files on disk.
+        return str(path or "").replace("\\", "/")
+
+    paths = None if scanned_paths is None else {scope_path(p) for p in scanned_paths}
+    clauses = None
+    abstained = set()
+    if scan_result is not None:
+        if scan_result.get("filtered_count", 0) > len(scan_result.get("filtered_locations") or []):
+            # A count alone cannot tell us which prior findings were hidden.
+            return set()
+        analyzed = {scope_path(p) for p in scan_result.get("analyzed_paths") or []}
+        analyzed.difference_update(
+            scope_path(f["path"]) for f in scan_result.get("truncated") or []
+        )
+        paths = analyzed if paths is None else paths & analyzed
+        clauses = set(scan_result.get("clause_ids") or [])
+        abstained = {
+            (scope_path(f["file_path"]), f["clause_id"])
+            for f in scan_result.get("not_assessed") or []
+        }
+
+    rechecked = set()
+    for fid in missing:
+        prior = previous[fid]
+        path, clause = scope_path(prior.get("file_path")), prior.get("clause_id")
+        if paths is not None and path not in paths:
+            continue
+        if clauses is not None and clause not in clauses:
+            continue
+        if (path, clause) not in abstained:
+            rechecked.add(fid)
+    return rechecked
+
+
 def prepare_findings(
     findings: List[Dict[str, Any]],
     regulation: str,
@@ -235,33 +283,57 @@ def prepare_findings(
     output_dir: Path,
     scanned_at: Optional[str] = None,
     scanned_paths: Optional[Iterable[str]] = None,
+    *,
+    scan_result: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Enrich findings and prepare, but do not yet persist, lifecycle state.
 
-    `scanned_paths` marks a partial scan (--changed-since): prior findings in
-    files outside it were not looked at, so they are carried forward instead
-    of being reported as no longer detected.
+    `scanned_paths` limits --changed-since runs. `scan_result` identifies the
+    files and clauses actually analyzed, including filters and omissions.
     """
     scanned_at = scanned_at or datetime.now(timezone.utc).isoformat()
     output_dir = Path(output_dir)
     remediation_path = Path(project_path) / ".clausi" / "remediation.yml"
     snapshot_path = output_dir / "scan_snapshot.json"
     store = _load_yaml(remediation_path)
-    # Pick up anything the customer typed into the register since the last scan.
-    from clausi.core.remediation_register import read_customer_edits
-
-    register_edits = read_customer_edits(output_dir)
     previous = _load_snapshot(snapshot_path)
-    previous_findings = previous.get("findings", {})
-    if not isinstance(previous_findings, dict):
-        previous_findings = {}
+    register_rows = previous.get("findings", {})
+    if not isinstance(register_rows, dict):
+        register_rows = {}
+    # Two single-regulation scans can share an output directory and clause IDs.
+    # Keep register edits across a switch, but compare only like regulations.
+    previous_findings = register_rows if previous.get("regulation", regulation) == regulation else {}
 
     current_snapshot: Dict[str, Any] = {}
     current_ids = set()
     changes = {"new": 0, "unchanged": 0, "changed": 0, "reopened": 0, "resolved": 0}
 
     real_findings = [f for f in findings if f.get("clause_id") != "TOKEN-USAGE"]
-    assigned = dict(zip(map(id, real_findings), _assign_ids(real_findings, regulation, previous_findings)))
+    hidden = (scan_result or {}).get("filtered_locations") or []
+    ids = _assign_ids(real_findings + hidden, regulation, previous_findings)
+    assigned = dict(zip(map(id, real_findings), ids))
+    hidden_ids = set(ids[len(real_findings):])
+
+    # Import edits before replacing the CSV, including rows that disappear in
+    # this scan or are carried forward by --changed-since. Ignore unknown IDs.
+    register_edits = read_customer_edits(output_dir)
+    if register_edits:
+        register_path = output_dir / "remediation_register.csv"
+        baseline_path = snapshot_path if snapshot_path.exists() else remediation_path
+        try:
+            register_is_newer = register_path.stat().st_mtime_ns > baseline_path.stat().st_mtime_ns
+        except OSError:
+            register_is_newer = False
+        known_ids = set(register_rows) | set(ids)
+        for fid, edits in register_edits.items():
+            if fid not in known_ids:
+                continue
+            entry = store["findings"].get(fid, {})
+            prior = register_rows.get(fid, {})
+            store["findings"][fid] = _apply_register_edits(
+                entry if isinstance(entry, dict) else {}, edits,
+                prior if isinstance(prior, dict) else {}, register_is_newer,
+            )
 
     for finding in findings:
         if finding.get("clause_id") == "TOKEN-USAGE":
@@ -274,25 +346,22 @@ def prepare_findings(
         entry = store["findings"].get(finding_id, {})
         if not isinstance(entry, dict):
             entry = {}
-        entry = _apply_register_edits(entry, register_edits.get(finding_id))
 
         prior_status = _normalize(entry.get("status"))
+        workflow_status = entry.get("status", finding.get("status") or "Open") or ""
         content_hash = finding_content_hash(finding)
         if prior_status in {"remediated", "verified"}:
             change_status = "reopened"
             workflow_status = "Reopened"
         elif not prior_snapshot:
             change_status = "new"
-            workflow_status = entry.get("status") or finding.get("status") or "Open"
         elif not _materially_changed(prior_snapshot, finding.get("severity"), raw_scores):
             # Model wording varies run to run on identical code; counting a
             # reworded finding as "changed" marked 21 of 23 findings changed on
             # an untouched project. Changed means the assessment moved.
             change_status = "unchanged"
-            workflow_status = entry.get("status") or finding.get("status") or "Open"
         else:
             change_status = "changed"
-            workflow_status = entry.get("status") or finding.get("status") or "Open"
 
         impact_score = _bounded_score(finding.get("impact_score"))
         if impact_score is None:
@@ -309,7 +378,10 @@ def prepare_findings(
                 "is reported until a reviewer supplies it."
             )
 
-        owner = entry.get("owner") or finding.get("owner") or finding.get("responsible_party") or "Unassigned"
+        # Only missing fields get defaults. An explicit empty cell is an edit.
+        owner = entry.get(
+            "owner", finding.get("owner") or finding.get("responsible_party") or "Unassigned"
+        ) or ""
         finding.update(
             {
                 "finding_id": finding_id,
@@ -317,10 +389,12 @@ def prepare_findings(
                 "owner": owner,
                 "responsible_party": owner,
                 "status": workflow_status,
-                "target_date": entry.get("target_date") or finding.get("target_date") or "",
-                "ticket": entry.get("ticket") or finding.get("ticket") or "",
-                "treatment": entry.get("treatment") or finding.get("treatment") or finding.get("recommended_solution") or "",
-                "reviewer_notes": entry.get("reviewer_notes") or finding.get("reviewer_notes") or "",
+                "target_date": entry.get("target_date", finding.get("target_date")) or "",
+                "ticket": entry.get("ticket", finding.get("ticket")) or "",
+                "treatment": entry.get(
+                    "treatment", finding.get("treatment") or finding.get("recommended_solution")
+                ) or "",
+                "reviewer_notes": entry.get("reviewer_notes", finding.get("reviewer_notes")) or "",
                 "impact_score": impact_score,
                 "impact_score_basis": impact_basis,
                 "likelihood_score": likelihood_score,
@@ -352,17 +426,20 @@ def prepare_findings(
             "location": finding.get("location"),
             **raw_scores,
             "status": workflow_status,
+            "register_hashes": {
+                field: _register_hash(finding[field]) for field in CUSTOMER_COLUMNS.values()
+            },
         }
 
     missing = set(previous_findings) - current_ids
-    if scanned_paths is not None:
-        scanned = {_path_key(p) for p in scanned_paths}
-        for prior_id in sorted(missing):
-            prior = previous_findings.get(prior_id) or {}
-            if _path_key(prior.get("file_path")) not in scanned:
-                current_snapshot[prior_id] = prior  # not re-examined; keep for the next full scan
-                missing.discard(prior_id)
-    resolved_ids = sorted(missing)
+    resolved = _rechecked_ids(previous_findings, missing - hidden_ids, scanned_paths, scan_result)
+    for prior_id in missing - resolved:
+        prior = previous_findings[prior_id]
+        entry = store["findings"].get(prior_id)
+        if isinstance(entry, dict) and "status" in entry:
+            prior = {**prior, "status": entry["status"]}
+        current_snapshot[prior_id] = prior
+    resolved_ids = sorted(resolved)
     changes["resolved"] = len(resolved_ids)
 
     # Name the findings that closed, not just how many. "Three critical gaps
@@ -381,7 +458,7 @@ def prepare_findings(
                 "file_path": prior.get("file_path") or entry.get("file_path") or "",
                 "severity": prior.get("severity") or "",
                 "owner": entry.get("owner") or "",
-                "last_status": entry.get("status") or prior.get("status") or "",
+                "last_status": entry.get("status", prior.get("status")) or "",
                 "last_seen": entry.get("last_seen") or "",
             }
         )

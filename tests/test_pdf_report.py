@@ -44,3 +44,29 @@ def test_pdf_report_contains_complete_evidence(tmp_path: Path):
     assert report.name == "report.pdf"
     assert report.read_bytes().startswith(b"%PDF")
     assert report.stat().st_size > 5_000
+
+
+def test_failed_scan_discloses_missing_analysis_on_pdf_cover(tmp_path, monkeypatch):
+    generator = PDFReportGenerator()
+    original = generator._cover_status
+    captured = {}
+
+    def capture_status(status):
+        captured.update(status)
+        return original(status)
+
+    monkeypatch.setattr(generator, "_cover_status", capture_status)
+    generator.save_report(
+        [], "sample", "GDPR", {"failed_files": ["api.py: timeout"]}, tmp_path,
+        files_scanned=1, all_clauses=[{"id": "Article-5", "title": "Principles"}],
+    )
+    assert captured["label"] == "Not assessed"
+    assert captured["analyzed"] == 0
+    assert "No files produced usable results" in captured["body"]
+
+
+def test_empty_risk_box_stays_in_its_column():
+
+    width = 180
+    box = PDFReportGenerator()._themes_chart([], {}, width)
+    assert box.wrap(width, 1000)[0] <= width

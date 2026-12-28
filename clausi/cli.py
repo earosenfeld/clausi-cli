@@ -6,11 +6,13 @@ involved - you bring your own Anthropic or OpenAI API key and pay
 that provider directly.
 """
 
-import os
-import sys
 import json
-import shutil
+import os
 import shlex
+import shutil
+import sys
+import unicodedata
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
@@ -116,7 +118,8 @@ def validate_openai_key(key: str) -> bool:
         openai.OpenAI(api_key=key.strip()).models.list()
         return True
     except Exception as e:
-        console.print(f"[yellow]Warning: OpenAI key validation failed: {str(e)}[/yellow]")
+        # Provider errors may echo credentials, including a rejected API key.
+        console.print(f"[yellow]OpenAI key check failed ({type(e).__name__}). Check credentials and connectivity.[/yellow]")
         return False
 
 
@@ -210,9 +213,8 @@ def _resolve_provider_and_model(claude_model: Optional[str], openai_model: Optio
         model = openai_model if openai_model != "" else config_module.get_ai_model("openai")
         return "openai", model
 
-    # A local agent chosen in `clausi setup` wins over a key that merely happens
-    # to be in the environment: that choice is the user saying "use my plan",
-    # and quietly switching to a metered API key would bill them for it.
+    # A saved local agent wins over a direct SDK call. It still chooses
+    # its own credentials, including any inherited API key.
     from clausi.core.ai_provider import LOCAL_AGENT_PROVIDERS
     saved = ((config_module.load_config() or {}).get("ai") or {}).get("provider")
     if saved in LOCAL_AGENT_PROVIDERS and LOCAL_AGENT_PROVIDERS[saved].is_available():
@@ -225,7 +227,6 @@ def _resolve_provider_and_model(claude_model: Optional[str], openai_model: Optio
         return "openai", config_module.get_ai_model("openai")
 
     # No API key: fall back to an agent CLI the user already has signed in.
-    # This needs no key at all - it rides their existing subscription.
     for local_name, local_cls in LOCAL_AGENT_PROVIDERS.items():
         if local_cls.is_available():
             console.print(
@@ -236,7 +237,7 @@ def _resolve_provider_and_model(claude_model: Optional[str], openai_model: Optio
 
     console.print(f"\n{emoji('crossmark')} [bold yellow]No AI backend found[/bold yellow]")
     console.print("\nClausi runs locally and needs one of these. Either:")
-    console.print("\n[bold]Use a coding agent you already have[/bold] (no API key needed):")
+    console.print("\n[bold]Use a coding agent with its configured credentials:[/bold]")
     console.print("  [cyan]claude[/cyan]  Claude Code   https://claude.com/claude-code")
     console.print("  [cyan]codex[/cyan]   Codex CLI     https://developers.openai.com/codex")
     console.print("  Install and sign in to either, then re-run clausi.")
@@ -263,7 +264,7 @@ def _validate_and_get_api_key(provider: str, model: Optional[str] = None) -> str
             sys.exit(EXIT_DID_NOT_RUN)
         console.print(
             f"\n[cyan]Using your local {local_cls.friendly_name}{model_display} "
-            f"- no API key needed[/cyan]"
+            f"- no API key needed by Clausi[/cyan]"
         )
         return ""
 
@@ -292,7 +293,7 @@ def _validate_and_get_api_key(provider: str, model: Optional[str] = None) -> str
         sys.exit(EXIT_DID_NOT_RUN)
 
     if not validate_openai_key(api_key):
-        console.print("\n[bold yellow]Invalid OpenAI API Key[/bold yellow]")
+        console.print("\n[bold yellow]Could not verify the OpenAI API key.[/bold yellow]")
         console.print("\n[cyan]clausi config set --openai-key your-key-here[/cyan]")
         sys.exit(EXIT_DID_NOT_RUN)
     return api_key
@@ -456,7 +457,7 @@ def _validate_regulations(regulations: List[str], path: str) -> None:
 
 # Exit codes, stable for CI: 0 the scan completed; 1 it completed and
 # --fail-on found a finding at or above the threshold; 2 it did not run or
-# did not complete (bad arguments, no usable AI, over --max-cost, every file
+# did not complete (bad arguments, no usable AI, over --max-cost, any file
 # failed). Keeping "found problems" and "could not check" apart is the point.
 EXIT_FINDINGS = 1
 EXIT_DID_NOT_RUN = 2
@@ -511,26 +512,34 @@ def _git_changed_files(project: str, ref: str) -> List[str]:
     import subprocess
 
     def git(*args):
-        done = subprocess.run(["git", "-C", project, *args], capture_output=True, text=True)
+        done = subprocess.run(["git", "-C", project, *args], capture_output=True)
+        out, err = (os.fsdecode(s) if os.name != "nt" else s.decode("utf-8", "replace")
+                    for s in (done.stdout, done.stderr))
         if done.returncode != 0:
-            raise RuntimeError((done.stderr or done.stdout).strip() or f"git {' '.join(args)} failed")
-        return done.stdout
+            raise RuntimeError((err or out).strip() or f"git {' '.join(args)} failed")
+        return out
 
+    # -z: without it git quotes and escapes any name that is not plain ASCII.
     base = git("merge-base", ref, "HEAD").strip()
-    changed = git("diff", "--name-only", "--relative", "--diff-filter=ACMR", base).splitlines()
-    untracked = git("ls-files", "--others", "--exclude-standard").splitlines()
-    return sorted({p.strip() for p in changed + untracked if p.strip()})
+    changed = git("diff", "--name-only", "--relative", "--diff-filter=ACMR", "-z", base).split("\0")
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+    return sorted({p for p in changed + untracked if p})
+
+
+def _same_name(path: str) -> str:
+    """macOS can store an accented name in a different form than git reports."""
+    return unicodedata.normalize("NFC", path)
 
 
 def _only_changed(files: List[dict], project: str, ref: str) -> List[dict]:
     """Keep the files a pull request touched. Exits 2 if git cannot answer."""
     try:
-        changed = set(_git_changed_files(project, ref))
+        changed = {_same_name(p) for p in _git_changed_files(project, ref)}
     except (RuntimeError, OSError) as e:
         console.print(f"[red]Error: --changed-since {escape(ref)}: {escape(str(e))}[/red]")
         console.print("[dim]In GitHub Actions, check out with fetch-depth: 0 so the base ref exists.[/dim]")
         sys.exit(EXIT_DID_NOT_RUN)
-    kept = [f for f in files if str(f["path"]).replace("\\", "/") in changed]
+    kept = [f for f in files if _same_name(Path(f["path"]).as_posix()) in changed]
     console.print(f"Changed since {escape(ref)}: {_plural(len(kept))} to analyze "
                   f"(of {len(files)} in scope)", highlight=False)
     if not kept:
@@ -551,49 +560,35 @@ def _discover_and_filter_files(abs_path: str, ignore: Optional[tuple],
 
     with create_enhanced_progress_bar("Scanning project files...") as progress:
         task = progress.add_task("Scanning project files...", total=None)
-        discovered_files, coverage = scanner.scan_directory_with_coverage(
+        files, coverage = scanner.scan_directory_with_coverage(
             abs_path, exclude_paths=exclude_paths, ignore_matcher=ignore_matcher
         )
         progress.update(task, completed=True)
 
-    if not discovered_files:
+    ignored_manifest = coverage.get("ignored", [])
+    _print_coverage_summary(coverage, ignored_manifest)
+    if not files:
         console.print("[yellow]No files found to analyze![/yellow]")
         sys.exit(EXIT_DID_NOT_RUN)
 
-    console.print(f"Found {_plural(len(discovered_files))} to analyze")
-
-    files = discovered_files
-    ignored_manifest = coverage.get("ignored", [])
-    if ignored_manifest:
-        console.print(f"[green]Ignored {len(ignored_manifest)} file(s) by ignore rules[/green]")
-
-    if not files:
-        console.print("[yellow]No files found to analyze after applying ignore patterns![/yellow]")
-        sys.exit(EXIT_DID_NOT_RUN)
-
-    console.print(f"Analyzing {_plural(len(files))} after filtering")
-    file_types: Dict[str, int] = {}
-    for file_data in files:
-        extension = str(file_data.get("type") or "unknown").lower()
-        file_types[extension] = file_types.get(extension, 0) + 1
-    ignore_file = scanner.find_clausiignore_file(abs_path)
+    console.print(f"Found {_plural(len(files))} to analyze")
+    ignore_files = coverage.get("clausiignore_files", [])
+    ignore_label = str(ignore_files[0]) if ignore_files else "Not present"
+    if len(ignore_files) > 1:
+        ignore_label = f"{len(ignore_files)} files (see scan_manifest.json)"
     scope_meta = {
-        "files_discovered": len(discovered_files),
-        "files_analyzed": len(files),
-        "files_ignored": len(discovered_files) - len(files),
-        "file_types": dict(sorted(file_types.items())),
-        "total_bytes": sum(int(file_data.get("size") or 0) for file_data in files),
+        "files_discovered": len(files) + len(ignored_manifest),
+        "files_ignored": len(ignored_manifest),
         "ignore_patterns": list(ignore or ()),
-        "clausiignore": str(ignore_file) if ignore_file else "Not present",
+        "clausiignore": ignore_label,
         "coverage": coverage,
         "ignored_files": ignored_manifest,
     }
-    _print_coverage_summary(coverage, ignored_manifest)
     return files, scope_meta
 
 
 def _save_scan_manifest(output_dir: Path, audit_meta: Dict[str, Any],
-                        result: Dict[str, Any]) -> None:
+                        result: Dict[str, Any], files: List[dict]) -> None:
     """Write scan_manifest.json: exactly what was and was not examined.
 
     A compliance report is only as meaningful as its coverage. This records the
@@ -601,13 +596,21 @@ def _save_scan_manifest(output_dir: Path, audit_meta: Dict[str, Any],
     reader can never mistake "not looked at" for "looked at and clean".
     """
     coverage = audit_meta.get("coverage") or {}
+    analyzed = set(result["analyzed_paths"])
+    completed = [f for f in files if f["path"] in analyzed]
     manifest = {
         "generated": audit_meta.get("timestamp"),
         "scan_command": audit_meta.get("scan_command"),
+        "clausiignore_files": coverage.get("clausiignore_files", []),
+        "clause_ids": result["clause_ids"],
+        "min_severity": audit_meta.get("min_severity"),
+        "filtered_count": result.get("filtered_count", 0),
+        "selected_count": audit_meta.get("files_analyzed"),
         "analyzed": {
-            "file_count": audit_meta.get("files_analyzed"),
-            "file_types": audit_meta.get("file_types"),
-            "total_bytes": audit_meta.get("total_bytes"),
+            "file_count": len(analyzed),
+            "paths": sorted(analyzed),
+            "file_types": dict(sorted(Counter(f["type"] for f in completed).items())),
+            "total_bytes": sum(f["size"] for f in completed),
             "max_chars_per_file": audit_meta.get("max_file_chars", compliance_analyzer.MAX_FILE_CHARS),
         },
         "not_analyzed": {
@@ -615,6 +618,7 @@ def _save_scan_manifest(output_dir: Path, audit_meta: Dict[str, Any],
             "unsupported_examples": coverage.get("skipped_unsupported_examples", {}),
             "excluded_directories": coverage.get("skipped_excluded_directories", {}),
             "ignored_by_rule": audit_meta.get("ignored_files", []),
+            "symlinks": coverage.get("skipped_symlinks", []),
             "unreadable": coverage.get("unreadable", []),
             "failed_during_analysis": result.get("errors", []),
         },
@@ -662,6 +666,9 @@ def _print_coverage_summary(coverage: Dict[str, Any], ignored: List[Dict[str, st
         console.print(f"[dim]Skipped directories: {names}[/dim]")
     if ignored:
         console.print(f"[dim]Excluded by ignore rules: {len(ignored)} file(s)[/dim]")
+    symlinks = coverage.get("skipped_symlinks") or []
+    if symlinks:
+        console.print(f"[yellow]Skipped symbolic links: {len(symlinks)}[/yellow]")
     unreadable = coverage.get("unreadable") or []
     if unreadable:
         console.print(f"[yellow]Unreadable: {len(unreadable)} file(s)[/yellow]")
@@ -688,8 +695,8 @@ def cli(ctx):
     \b
     Quick Examples:
       clausi                                 # Interactive mode
-      clausi scan . -r EU-AIA --claude-code  # Local Claude Code, no API key
-      clausi scan . -r EU-AIA --codex        # Local Codex CLI, no API key
+      clausi scan . -r EU-AIA --claude-code  # Local Claude Code, configured credentials
+      clausi scan . -r EU-AIA --codex        # Local Codex CLI, configured credentials
       clausi scan . -r EU-AIA -r GDPR        # Auto-detect key or local agent
       clausi scan . --claude                 # Force Claude via API key
       clausi scan . --openai                 # Force OpenAI via API key
@@ -709,7 +716,7 @@ def config():
 @config.command("set")
 @click.option("--openai-key", help="Set your OpenAI API key")
 @click.option("--anthropic-key", help="Set your Anthropic API key")
-@click.option("--ai-provider", type=click.Choice(["claude-code", "codex", "claude", "openai"]), help="Default AI: your local claude-code or codex (no key), or claude/openai with your API key")
+@click.option("--ai-provider", type=click.Choice(["claude-code", "codex", "claude", "openai"]), help="Default AI: your local claude-code or codex (configured credentials), or claude/openai with your API key")
 @click.option("--ai-model", help="Set default AI model")
 @click.option("--company-name", help="Set your company name for reports")
 @click.option("--company-logo", type=click.Path(exists=True), help="Set your company logo for reports")
@@ -907,18 +914,18 @@ def list_models():
 @click.option("--output", "-o", type=click.Path(), help="Output directory for reports")
 @click.option("--claude", "claude_model", default=None, is_flag=False, flag_value="", help="Use Claude with your API key (optionally specify model: --claude claude-sonnet-5)")
 @click.option("--openai", "openai_model", default=None, is_flag=False, flag_value="", help="Use OpenAI with your API key (optionally specify model: --openai gpt-6-astra)")
-@click.option("--claude-code", is_flag=True, help="Use your local Claude Code CLI - no API key needed")
-@click.option("--codex", is_flag=True, help="Use your local Codex CLI - no API key needed")
+@click.option("--claude-code", is_flag=True, help="Use your local Claude Code CLI - uses your configured credentials")
+@click.option("--codex", is_flag=True, help="Use your local Codex CLI - uses your configured credentials")
 @click.option("--select-clauses", is_flag=True, help="Interactively select clauses to scan")
 @click.option("--include", "include_clauses", multiple=True, help="Include specific clauses (can be given multiple times, e.g. --include Article-14)")
 @click.option("--exclude", "exclude_clauses", multiple=True, help="Exclude specific clauses (can be given multiple times)")
 @click.option("--preset", type=str, help="Use predefined clause preset (e.g., critical-only, high-priority)")
 @click.option("--verbose", "-v", is_flag=True, help="Show per-file token estimates (same as --show-details)")
-@click.option("--skip-confirmation", "-y", is_flag=True, help="Skip the confirmation prompt")
-@click.option("--max-cost", type=float, help="Abort if the estimated cost exceeds this many dollars (e.g., --max-cost 1.00)")
+@click.option("--skip-confirmation", "-y", is_flag=True, help="Skip confirmation for API charges or large agent runs")
+@click.option("--max-cost", type=float, help="API mode only. Stop if the estimate or measured cost exceeds this many dollars.")
 @click.option("--show-details", is_flag=True, help="Show per-file token estimates")
 @click.option("--dry-run", is_flag=True,
-              help="List the files and scope, then stop. Nothing is sent to the AI and no reports are written.")
+              help="Preview files and scope locally without checking credentials, contacting the AI or writing reports.")
 @click.option("--passes", type=click.IntRange(1, 5), default=1,
               help="Analyze each file N times and report how often each finding "
                    "recurs. One pass is a sample, not a measurement. A pass already "
@@ -945,12 +952,20 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
     show_details = show_details or verbose or dry_run
     # Arguments first: a mistyped regulation should say so, not report that an
     # agent CLI is missing.
+    scanner.validate_scan_root(path)
     regulations = _get_scan_regulations(regulation)
     _validate_regulations(regulations, path)
 
     provider, model = _resolve_provider_and_model(claude_model, openai_model, claude_code, codex)
     _warn_if_model_unpriced(provider, model)
-    api_key = _validate_and_get_api_key(provider, model)
+    local_agent = _local_agent_name(provider)
+    if local_agent and max_cost is not None:
+        raise click.UsageError(
+            f"--max-cost cannot limit {local_agent} billing. Use --claude or --openai for API cost limits."
+        )
+    # Even a key check can make an authenticated HTTP request. A preview
+    # only needs local pricing and token estimates.
+    api_key = "" if dry_run else _validate_and_get_api_key(provider, model)
 
     clauses_include, clauses_exclude = _setup_clause_scoping(
         select_clauses, include_clauses, exclude_clauses, preset, regulations
@@ -996,6 +1011,12 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         scope_meta["changed_since"] = changed_since
         scanned_paths = [f["path"] for f in files]
 
+    scope_meta.update(
+        files_analyzed=len(files),
+        file_types=dict(sorted(Counter(str(f.get("type") or "unknown").lower() for f in files).items())),
+        total_bytes=sum(int(f.get("size") or 0) for f in files),
+    )
+
     # Resolve each regulation's clauses locally (bundled YAML + project/custom)
     regulation_data = {}
     for reg_code in regulations:
@@ -1035,16 +1056,18 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         )
     est_cost = sum(e["cost"] for e in estimates.values())
 
-    local_agent = _local_agent_name(provider)
+    claude_env_key = provider == "claude-code" and bool(os.getenv("ANTHROPIC_API_KEY"))
     if local_agent:
         # No dollar figure: the agent runs on the user's own sign-in, and a
         # "$0.00" quote would claim something about their plan we cannot see.
         console.print("\n[bold]Scan plan:[/bold]")
         console.print(f"Files: {len(files)}  |  Regulations: {len(regulations)}")
         console.print(
-            f"[dim]Runs through your {local_agent} sign-in. Usage counts against "
-            f"that plan; there is no separate per-token bill to estimate.[/dim]"
+            f"[dim]Your {local_agent} settings determine the provider and billing. "
+            "Clausi cannot estimate agent costs.[/dim]"
         )
+        if claude_env_key:
+            console.print("[yellow]ANTHROPIC_API_KEY is set. Claude Code can use it and incur API charges.[/yellow]")
     else:
         console.print("\n[bold]Estimate (informational - billed directly by your provider):[/bold]")
         console.print(f"Files: {len(files)}  |  Regulations: {len(regulations)}  |  Est. cost: ${est_cost:.2f}")
@@ -1074,7 +1097,8 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                 cost_note = "" if local_agent else f"  (${f['cost']:.4f})"
                 console.print(
                     f"    {f['path']}: ~{f['input_tokens']:,} in / "
-                    f"~{f['output_tokens']:,} out{cost_note}"
+                    f"~{f['output_tokens']:,} out{cost_note}",
+                    markup=False, highlight=False,
                 )
 
     if max_cost is not None and est_cost > max_cost:
@@ -1088,13 +1112,12 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
     # The estimate is a guess; the ceiling has to hold against real usage too.
     budget = compliance_analyzer.CostBudget(max_cost)
 
-    # The prompt exists to approve a charge. A local agent scan has none to
-    # approve, so asking would only add a keystroke to the first-run path -
-    # unless the run is big enough to eat a real share of the user's plan.
+    # Claude's noninteractive mode can bill an inherited API key even
+    # when the user selected --claude-code on a subscription machine.
     agent_calls = len(files) * len(regulations) * passes
-    if local_agent and not skip_confirmation and agent_calls > LARGE_AGENT_RUN:
+    if local_agent and not skip_confirmation and (agent_calls > LARGE_AGENT_RUN or claude_env_key):
         if not click.confirm(
-            f"\nThis makes up to {agent_calls} {local_agent} calls on your plan "
+            f"\nPlan for {agent_calls} {local_agent} analyses "
             f"({_plural(len(files))} x {len(regulations)} regulation(s) x {passes} pass(es)). Continue?"
         ):
             console.print("[yellow]Analysis cancelled by user[/yellow]")
@@ -1118,6 +1141,11 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
     total_cache_write = 0
     total_cost = 0.0
     all_errors: List[str] = []
+    analyzed_paths = set()
+    not_assessed_count = 0
+    filtered_count = 0
+    filtered_severities: List[str] = []
+    failed_count = 0
     regulation_failures: List[str] = []
 
     for reg_code in regulations:
@@ -1163,6 +1191,11 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         total_cache_write += result["token_usage"].get("cache_write_tokens", 0)
         total_cost += result["token_usage"]["cost"]
         all_errors.extend(result.get("errors", []))
+        analyzed_paths.update(result.get("analyzed_paths", []))
+        not_assessed_count += len(result.get("not_assessed", []))
+        filtered_count += result.get("filtered_count", 0)
+        filtered_severities.extend(result.get("filtered_severities", []))
+        failed_count += result.get("failed_count", 0)
 
         try:
             reg_output_dir = output_path / reg_code if len(regulations) > 1 else output_path
@@ -1172,6 +1205,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                 project_path=Path(abs_path),
                 output_dir=reg_output_dir,
                 scanned_paths=scanned_paths,
+                scan_result=result,
             )
             all_findings.extend(result["findings"])
             audit_meta = {
@@ -1196,6 +1230,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                 "regulation_pack_sha256": regulation_pack_hash(reg_data),
                 "max_file_chars": max_file_chars,
                 "passes": passes,
+                "min_severity": min_severity,
                 "cost_unmetered_by": local_agent,
                 "not_assessed": result.get("not_assessed", []),
                 "truncated_files": result.get("truncated", []),
@@ -1204,7 +1239,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
                 # never examined.
                 "failed_files": result.get("errors", []),
             }
-            _save_scan_manifest(reg_output_dir, audit_meta, result)
+            _save_scan_manifest(reg_output_dir, audit_meta, result, files)
             MarkdownGenerator().save_all_reports(
                 findings=result["findings"],
                 project_name=Path(abs_path).name,
@@ -1250,7 +1285,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             console.print(f"  [dim]{failure}[/dim]")
 
     if all_errors:
-        console.print(f"\n[yellow]{emoji('warning')} {len(all_errors)} file(s) failed to analyze:[/yellow]")
+        console.print(f"\n[yellow]{emoji('warning')} Scan errors and warnings ({len(all_errors)}):[/yellow]")
         # The same cause (a signed-out agent, a bad key) fails every file the
         # same way; print each distinct reason once with the files it hit.
         by_reason: Dict[str, List[str]] = {}
@@ -1270,7 +1305,9 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "path": path,
         "regulations": regulations,
-        "files_analyzed": len(files),
+        "files_analyzed": len(analyzed_paths),
+        "min_severity": min_severity,
+        "filtered_count": filtered_count,
         "ai_provider": provider,
         "ai_model": model,
         "clauses_include": clauses_include,
@@ -1287,6 +1324,10 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
     save_audit_metadata(output_path, metadata)
 
     real_findings = [f for f in all_findings if f.get("clause_id") != "TOKEN-USAGE"]
+    if filtered_count:
+        console.print(f"[yellow]{filtered_count} finding(s) hidden by --min-severity {min_severity}.[/yellow]")
+    if not_assessed_count:
+        console.print(f"[yellow]{not_assessed_count} file and clause checks lacked evidence.[/yellow]")
     if real_findings:
         order = compliance_analyzer.SEVERITY_ORDER
         ranked = sorted(real_findings, key=lambda f: (
@@ -1327,11 +1368,10 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         # compliance tool that mistake is worse than crashing.
         console.print(
             f"\n[red]{emoji('crossmark')} Scan incomplete: "
-            f"{len(all_errors)} of {len(files)} file(s) could not be analyzed.[/red]"
+            f"{len(all_errors)} error(s) or warning(s).[/red]"
         )
         console.print(
-            "[yellow]No findings were produced for those files. This is NOT a "
-            "clean result - re-run after resolving the errors above.[/yellow]"
+            "[yellow]Check the warnings and coverage before interpreting this result.[/yellow]"
         )
     elif regulation_failures:
         # Same reasoning as the branch above: a regulation that never completed
@@ -1342,11 +1382,11 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             f"{len(regulation_failures)} regulation(s) failed. This is NOT a clean result.[/red]"
         )
     else:
-        console.print(f"\n[green]{emoji('checkmark')} No gaps flagged in the files and clauses checked.[/green]")
+        console.print("\nNo findings to display for this scope and severity filter.")
         console.print("[dim]This is not proof of compliance. A person still needs to review the scope and limits in the report.[/dim]")
 
     if local_agent:
-        console.print(f"\n[bold]Cost:[/bold] covered by your {local_agent} plan (not metered by Clausi)")
+        console.print(f"\n[bold]Cost:[/bold] determined by your {local_agent} configuration.")
     else:
         console.print(f"\n[bold]Actual Cost:[/bold] ${total_cost:.4f}")
 
@@ -1354,8 +1394,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         # Said at the point of decision, not only in the report: one pass can
         # miss a clause that the next run catches, and a clean result from a
         # single sample is weaker evidence than it looks.
-        reuse = (" The pass just completed is reused from the local cache, so "
-                 "that costs two more passes, not three.") if cache.enabled else ""
+        reuse = " Cached results can reduce calls." if cache.enabled else ""
         console.print(
             "[dim]Single pass: a clause missed on one run can be caught on the "
             "next. Re-run with --passes 3 to see how often each finding recurs."
@@ -1382,6 +1421,9 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
             f"were not analyzed - see the skipped files above. This is NOT a "
             f"complete scan.[/yellow]"
         )
+    if budget.exceeded:
+        console.print(f"\n[red]The provider charged ${budget.spent:.4f}, over --max-cost {_money(max_cost)}.[/red]",
+                      highlight=False)
 
     # Keep the cache bounded without the user having to think about it. Runs
     # after the reports are written, so a failure here can never cost a scan.
@@ -1407,7 +1449,7 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         )
         raise SystemExit(2)
 
-    if all_errors and len(all_errors) >= len(files):
+    if all_errors and not analyzed_paths:
         # Every file failed: nothing was actually analyzed. Exit non-zero so CI
         # and scripts don't read a broken scan as a passing one.
         console.print(
@@ -1416,12 +1458,15 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
         )
         raise SystemExit(2)
 
-    if budget.stopped:
-        # Exit non-zero: the reports are real but partial, and CI must not read
-        # a cost-truncated scan as a clean pass.
-        raise SystemExit(2)
+    if budget.stopped or budget.exceeded:
+        # Exit non-zero: CI must not read a cost-truncated or overspent scan as
+        # a clean pass.
+        raise SystemExit(EXIT_DID_NOT_RUN)
 
-    console.print("\n[green]Scan completed.[/green] Reports saved to:")
+    if all_errors or regulation_failures:
+        console.print("\n[yellow]Partial results.[/yellow] Reports saved to:")
+    else:
+        console.print("\n[green]Scan completed.[/green] Reports saved to:")
     console.print(f"  {output_path}", highlight=False)
 
     from clausi.utils.output import display_findings_summary, open_in_editor
@@ -1442,10 +1487,23 @@ def scan(path: str, regulation: Optional[List[str]], output: Optional[str], clau
     if auto_open and findings_md.exists():
         open_in_editor(findings_md)
 
+    if failed_count or regulation_failures:
+        # The files that failed could hold anything, so this is not a pass.
+        what = (f"{_plural(failed_count, 'file check')} failed" if failed_count
+                else f"{_plural(len(regulation_failures), 'regulation')} did not finish")
+        console.print(f"\n[red]The scan is incomplete: {what}. Run it again to fill the gaps. Exiting 2.[/red]",
+                      highlight=False)
+        raise SystemExit(EXIT_DID_NOT_RUN)
+
     if fail_on:
-        gate = _findings_at_or_above(all_findings, fail_on)
+        # Hiding a finding from the report must not hide it from the gate.
+        gate = _findings_at_or_above(
+            all_findings + [{"severity": s} for s in filtered_severities], fail_on)
         if gate:
             console.print(
+                f"\n[red]{_plural(gate, 'finding')} at or above '{fail_on}' "
+                f"(--fail-on {fail_on}), counting any hidden by --min-severity. Exiting 1.[/red]"
+                if filtered_severities else
                 f"\n[red]{_plural(gate, 'finding')} at or above '{fail_on}' "
                 f"(--fail-on {fail_on}). Exiting 1.[/red]", highlight=False)
             raise SystemExit(EXIT_FINDINGS)
@@ -1460,7 +1518,7 @@ def setup():
     console.print(Panel.fit(
         "Welcome to Clausi setup.\n\n"
         "Scans run on this machine with your own AI: a coding agent you already\n"
-        "have signed in (Claude Code or Codex, no key needed), or your own\n"
+        "have signed in (Claude Code or Codex, configured credentials), or your own\n"
         "Anthropic or OpenAI API key, saved only to ~/.clausi/config.yml.",
         title="Setup"
     ))
@@ -1561,8 +1619,8 @@ def docs():
 @click.option("--include", multiple=True, help="Glob patterns to include (can be repeated)")
 @click.option("--claude", "claude_model", default=None, is_flag=False, flag_value="", help="Use Claude with your API key (optionally specify model)")
 @click.option("--openai", "openai_model", default=None, is_flag=False, flag_value="", help="Use OpenAI with your API key (optionally specify model)")
-@click.option("--claude-code", is_flag=True, help="Use your local Claude Code CLI (no API key needed)")
-@click.option("--codex", is_flag=True, help="Use your local Codex CLI (no API key needed)")
+@click.option("--claude-code", is_flag=True, help="Use your local Claude Code CLI (configured credentials)")
+@click.option("--codex", is_flag=True, help="Use your local Codex CLI (configured credentials)")
 @click.option("--skip-confirmation", "-y", is_flag=True, help="Skip cost confirmation prompt")
 def docs_generate(path, output, exclude, include, claude_model, openai_model,
                   claude_code, codex, skip_confirmation):
@@ -1571,14 +1629,15 @@ def docs_generate(path, output, exclude, include, claude_model, openai_model,
     \b
     Examples:
         clausi docs generate                     # Auto-detects key or local agent
-        clausi docs generate --claude-code       # Local Claude Code, no API key
-        clausi docs generate --codex             # Local Codex CLI, no API key
+        clausi docs generate --claude-code       # Local Claude Code, configured credentials
+        clausi docs generate --codex             # Local Codex CLI, configured credentials
         clausi docs generate --claude            # Force Claude via API key
         clausi docs generate --openai           # Force OpenAI via API key
         clausi docs generate --exclude "tests/*"
     """
     from clausi.core.docs_generator import DocsGenerator
 
+    scanner.validate_scan_root(path)
     provider, model = _resolve_provider_and_model(claude_model, openai_model, claude_code, codex)
     api_key = _validate_and_get_api_key(provider, model)
 
@@ -1612,13 +1671,15 @@ def docs_generate(path, output, exclude, include, claude_model, openai_model,
     local_agent = _local_agent_name(provider)
     if local_agent:
         console.print(
-            f"\n{lead('info')}Runs through your {local_agent} sign-in; usage counts "
-            f"against that plan."
+            f"\n{lead('info')}Your {local_agent} settings determine the provider and billing."
         )
     else:
         console.print(f"\n{lead('info')}Rough estimate (billed directly by your provider): ~${est_cost:.2f}")
 
-    if not skip_confirmation and not local_agent:
+    claude_env_key = provider == "claude-code" and bool(os.getenv("ANTHROPIC_API_KEY"))
+    if claude_env_key:
+        console.print("[yellow]ANTHROPIC_API_KEY is set. Claude Code can use it and incur API charges.[/yellow]")
+    if not skip_confirmation and (not local_agent or claude_env_key):
         if not click.confirm("\nProceed with documentation generation?"):
             console.print("[yellow]Cancelled[/yellow]")
             sys.exit(0)

@@ -58,7 +58,7 @@ class ClausUI(App):
     ]
 
     TITLE = "Clausi CLI v1.0.0"
-    SUB_TITLE = "AI Compliance Auditing"
+    SUB_TITLE = "Check code for potential compliance gaps"
 
     def compose(self) -> ComposeResult:
         """Compose the main UI."""

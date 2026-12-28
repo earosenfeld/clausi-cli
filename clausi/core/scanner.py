@@ -2,8 +2,13 @@
 
 import contextlib
 import os
+import stat
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+
+import click
+
+from clausi.utils.console import console
 
 try:
     import pathspec
@@ -18,12 +23,12 @@ def gitignore_spec(lines):
     pathspec 0.12/1.x, 2026-12) in favour of GitIgnoreSpec, which also follows
     git's rules for negated patterns. Older pathspec without it still works.
     """
+    if pathspec is None:
+        raise click.UsageError("Install pathspec to apply the file exclusions.")
     spec_cls = getattr(pathspec, "GitIgnoreSpec", None)
     if spec_cls is not None:
         return spec_cls.from_lines(lines)
     return pathspec.PathSpec.from_lines("gitwildmatch", lines)
-
-from clausi.utils.console import console
 
 
 # File extensions Clausi can currently analyze. Anything else is reported as
@@ -70,6 +75,54 @@ EXCLUDE_FILES = {".DS_Store", "*.egg-info", "*.pyc", "*.pyo", ".clausiignore"}
 MAX_MANIFEST_EXAMPLES = 10
 
 
+def _is_link(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise click.UsageError(f"Cannot check {path}: {exc}") from exc
+    # Path.is_junction() is only available from Python 3.12.
+    return stat.S_ISLNK(info.st_mode) or (
+        os.name == "nt" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    )
+
+
+def validate_scan_root(path: str | Path) -> None:
+    """Check explicit roots before resolving paths or creating output."""
+    root = Path(path).absolute()
+    for part in (*reversed(root.parents), root):
+        if _is_link(part):
+            raise click.UsageError(
+                f"Scan path contains a link or junction at {part}. "
+                "Choose the directory directly."
+            )
+
+
+def walk_without_symlinks(
+    root: Path, skipped: List[str],
+) -> Iterator[Tuple[Path, List[str], List[str]]]:
+    """Walk like os.walk, recording link names without opening their targets.
+
+    os.walk already avoids descending into directory symlinks, but it still
+    lists file symlinks alongside ordinary files. An alias can point outside
+    the project or to a file excluded under its original name.
+    """
+    validate_scan_root(root)
+    for directory, dirs, files in os.walk(root):
+        current = Path(directory)
+
+        def keep(name: str) -> bool:
+            path = current / name
+            if _is_link(path):
+                skipped.append(str(path.relative_to(root)))
+                return False
+            return True
+
+        dirs[:] = [name for name in dirs if keep(name)]
+        yield current, dirs, [name for name in files if keep(name)]
+
+
 def scan_directory_with_coverage(
     path: str, exclude_paths: Optional[Iterable[Path]] = None,
     ignore_matcher=None,
@@ -84,9 +137,12 @@ def scan_directory_with_coverage(
     unsupported: Dict[str, int] = {}
     unsupported_examples: Dict[str, List[str]] = {}
     excluded_dirs: Dict[str, int] = {}
+    skipped_symlinks: List[str] = []
     unreadable: List[Dict[str, str]] = []
     ignored: List[Dict[str, str]] = []
-    root_path = Path(path)
+    root_path = Path(os.path.abspath(path))
+    if ignore_matcher is None:
+        ignore_matcher = build_ignore_matcher(path)
 
     # Clausi's own output and state directories. A repeat scan would otherwise
     # discover the reports from the previous run and list our own PDF and CSV
@@ -109,13 +165,15 @@ def scan_directory_with_coverage(
             resolved == skip or skip in resolved.parents for skip in skip_roots
         )
 
-    for root, dirs, files in os.walk(root_path):
+    for root, dirs, files in walk_without_symlinks(root_path, skipped_symlinks):
+        if isinstance(ignore_matcher, _IgnoreMatcher):
+            ignore_matcher.load_directory(root)
         pruned = [d for d in dirs if d in EXCLUDE_DIRS]
         for d in pruned:
             excluded_dirs[d] = excluded_dirs.get(d, 0) + 1
         dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
 
-        own_output = [d for d in dirs if _is_skipped(Path(root) / d)]
+        own_output = [d for d in dirs if _is_skipped(root / d)]
         for d in own_output:
             excluded_dirs[f"{d} (Clausi output)"] = (
                 excluded_dirs.get(f"{d} (Clausi output)", 0) + 1
@@ -123,7 +181,7 @@ def scan_directory_with_coverage(
         dirs[:] = [d for d in dirs if d not in own_output]
 
         for file in files:
-            file_path = Path(root) / file
+            file_path = root / file
             if file in EXCLUDE_FILES or any(file_path.match(pattern) for pattern in EXCLUDE_FILES):
                 continue
 
@@ -159,12 +217,16 @@ def scan_directory_with_coverage(
                 unreadable.append({"path": rel_path, "reason": str(e)})
                 console.print(f"[yellow]Warning: Could not read {file_path}: {e}[/yellow]")
 
+    if isinstance(ignore_matcher, _IgnoreMatcher):
+        ignore_matcher.warn_unmatched()
     coverage = {
+        "clausiignore_files": getattr(ignore_matcher, "sources", []),
         "supported_extensions": sorted(SUPPORTED_EXTENSIONS),
         "discovered": len(files_to_analyze),
         "skipped_unsupported_extension": dict(sorted(unsupported.items(), key=lambda kv: -kv[1])),
         "skipped_unsupported_examples": unsupported_examples,
         "skipped_excluded_directories": dict(sorted(excluded_dirs.items(), key=lambda kv: -kv[1])),
+        "skipped_symlinks": skipped_symlinks,
         "unreadable": unreadable,
         "ignored": ignored,
     }
@@ -177,83 +239,150 @@ def scan_directory(path: str) -> List[Dict[str, str]]:
     return files
 
 
-def find_clausiignore_file(project_path: str) -> Optional[Path]:
-    """Find .clausiignore file by searching upward from project root."""
-    if pathspec is None:
-        console.print("[yellow]Warning: pathspec library not available. .clausiignore functionality disabled.[/yellow]")
+def _ignore_file(directory: Path) -> Optional[Path]:
+    ignore_file = directory / ".clausiignore"
+    try:
+        mode = ignore_file.lstat().st_mode
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise click.UsageError(f"Cannot check {ignore_file}: {exc}") from exc
+    if not stat.S_ISREG(mode):
+        raise click.UsageError(f"Use a regular file for {ignore_file}.")
+    return ignore_file
 
-    current_path = Path(project_path).resolve()
 
-    # Search upward from project root
-    while current_path != current_path.parent:
-        clausiignore_path = current_path / ".clausiignore"
-        if clausiignore_path.exists():
-            return clausiignore_path
-        current_path = current_path.parent
-
+def find_clausiignore_file(project_path: str) -> Optional[Path]:
+    """Return the nearest ignore file for callers that only need its location."""
+    validate_scan_root(project_path)
+    root = Path(os.path.abspath(project_path))
+    for directory in (root, *root.parents):
+        path = _ignore_file(directory)
+        if path:
+            return path
     return None
+
+
+def _normalize_pattern(pattern: str) -> str:
+    """Allow Windows separators while retaining escaped leading # and !."""
+    pattern = pattern.strip().replace("\\ ", " ")
+    if pattern.startswith(("\\#", "\\!")):
+        return pattern[:2] + pattern[2:].replace("\\", "/")
+    return pattern.replace("\\", "/").removeprefix("./")
 
 
 def parse_clausiignore_file(clausiignore_path: Path) -> Optional[Any]:
     """Parse .clausiignore file and return a PathSpec object."""
-    if pathspec is None:
-        return None
-
     try:
-        with open(clausiignore_path, 'r', encoding='utf-8') as f:
+        with open(clausiignore_path, 'r', encoding='utf-8-sig') as f:
             patterns = f.readlines()
 
         # Remove empty lines and comments
-        patterns = [line.strip() for line in patterns if line.strip() and not line.startswith('#')]
+        patterns = [_normalize_pattern(line) for line in patterns
+                    if line.strip() and not line.lstrip().startswith('#')]
 
         if not patterns:
             return None
 
         return gitignore_spec(patterns)
-    except Exception as e:
-        console.print(f"[yellow]Warning: Could not parse .clausiignore file: {e}[/yellow]")
-        return None
+    except Exception as exc:
+        # Falling back to no exclusions could send private files to the AI.
+        raise click.UsageError(f"Cannot apply {clausiignore_path}: {exc}") from exc
 
 
-def build_ignore_matcher(project_path: str,
-                          ignore_patterns: Optional[List[str]] = None):
-    """Return a callable(rel_path) -> rule name or None.
+class _IgnoreMatcher:
+    """Cache applicable rules per directory for scans, previews and docs.
 
-    Pulled out of filter_ignored_files_with_manifest so the walk can consult
-    the ignore rules *before* reading a file. Reading first and discarding
-    after meant a repo whose .clausiignore excludes vendored or generated
-    trees still paid the full read for every one of those files, and held them
-    all in memory at once.
+    Each ignore file can make exceptions to its own patterns, but a nested
+    file cannot undo an exclusion made by its parent or by the command line.
     """
-    ignore_spec = None
-    clausiignore_path = find_clausiignore_file(project_path)
-    if clausiignore_path:
-        ignore_spec = parse_clausiignore_file(clausiignore_path)
-        if ignore_spec:
-            console.print(f"[green]Using .clausiignore:[/green] {clausiignore_path}", highlight=False)
 
-    cmd_ignore_spec = None
-    if ignore_patterns and pathspec:
-        try:
-            cmd_ignore_spec = gitignore_spec(ignore_patterns)
-            console.print(
-                f"[green]Using command-line ignore patterns: {', '.join(ignore_patterns)}[/green]"
-            )
-        except Exception as e:  # noqa: BLE001 - a bad pattern must not end the scan
-            console.print(f"[yellow]Warning: Could not parse command-line ignore patterns: {e}[/yellow]")
+    def __init__(self, root: Path, patterns: List[str]):
+        self.root = root
+        self.sources: List[str] = []
+        self._directories: Dict[Path, List[Tuple[Path, Any]]] = {}
+        self._unmatched: Dict[str, List[Any]] = {}
+        self._cli = None
+        if patterns:
+            try:
+                self._cli = gitignore_spec([_normalize_pattern(p) for p in patterns])
+            except Exception as exc:
+                raise click.UsageError(f"Cannot apply --ignore patterns: {exc}") from exc
+            self._track("--ignore", self._cli)
+            # Accept both "secret.py" and "src/secret.py" for a scan of src.
+            self._prefixes = ["", root.name + "/"]
+            cwd = Path.cwd()
+            if root != cwd and root.parent != cwd and root.is_relative_to(cwd):
+                self._prefixes.append(root.relative_to(cwd).as_posix() + "/")
 
-    if not ignore_spec and not cmd_ignore_spec:
-        return None
+        self.load_directory(root)
 
-    def _match(rel_path: str) -> Optional[str]:
-        if ignore_spec and ignore_spec.match_file(rel_path):
-            return ".clausiignore"
-        if cmd_ignore_spec and cmd_ignore_spec.match_file(rel_path):
-            return "--ignore pattern"
-        return None
+    def _track(self, source: str, spec) -> None:
+        self._unmatched[source] = [p for p in spec.patterns if p.include is not None]
 
-    return _match
+    def load_directory(self, directory: Path) -> List[Tuple[Path, Any]]:
+        if directory in self._directories:
+            return self._directories[directory]
+        parent_rules = self.load_directory(directory.parent) if directory.parent != directory else []
+        path = _ignore_file(directory)
+        if path:
+            spec = parse_clausiignore_file(path)
+            if spec:
+                self.sources.append(str(path))
+                self._track(str(path), spec)
+                parent_rules = [*parent_rules, (path, spec)]
+                console.print(f"Using .clausiignore: {path}", markup=False, highlight=False)
+        self._directories[directory] = parent_rules
+        return parent_rules
+
+    def _matches(self, source: str, spec, paths: List[str]) -> bool:
+        # Let pathspec handle negation and rule priority. Track all matching
+        # patterns separately so overlapping exclusions don't trigger warnings.
+        remaining = self._unmatched[source]
+        if remaining:
+            self._unmatched[source] = [
+                p for p in remaining if not any(p.match_file(path) for path in paths)
+            ]
+        # An explicit exception relative to the rule's own directory takes
+        # priority over the same path written with a compatibility prefix.
+        for path in paths:
+            if spec.match_file(path):
+                return True
+            if len(paths) > 1 and any(
+                p.include is False and p.match_file(path) for p in spec.patterns
+            ):
+                return False
+        return False
+
+    def __call__(self, rel_path: str) -> Optional[str]:
+        relative = Path(rel_path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise click.UsageError(f"Expected a scan-relative file path: {rel_path}")
+        candidate = self.root / relative
+        rule = None
+        if self._cli and self._matches("--ignore", self._cli,
+                                       [p + relative.as_posix() for p in self._prefixes]):
+            rule = "--ignore pattern"
+        for path, spec in self.load_directory(candidate.parent):
+            paths = [candidate.relative_to(path.parent).as_posix()]
+            # Keep exclusions that relied on the old scan-relative behavior.
+            if path.parent != self.root and self.root.is_relative_to(path.parent):
+                paths.append(relative.as_posix())
+            if self._matches(str(path), spec, paths):
+                rule = ".clausiignore"
+        return rule
+
+    def warn_unmatched(self) -> None:
+        for source, patterns in self._unmatched.items():
+            for pattern in patterns:
+                console.print(f"Warning: {source} pattern {pattern.pattern!r} matched no files in this scan.",
+                              markup=False, highlight=False)
+
+
+def build_ignore_matcher(project_path: str, ignore_patterns: Optional[List[str]] = None):
+    """Return a callable that checks paths before the scanner reads any content."""
+    validate_scan_root(project_path)
+    return _IgnoreMatcher(Path(os.path.abspath(project_path)), ignore_patterns or [])
 
 
 def filter_ignored_files_with_manifest(
@@ -262,54 +391,19 @@ def filter_ignored_files_with_manifest(
 ) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
     """Filter ignored files, also returning what was ignored and by which rule."""
     ignored_manifest: List[Dict[str, str]] = []
-    if not files:
-        return files, ignored_manifest
+    matcher = build_ignore_matcher(project_path, ignore_patterns)
 
-    # Find .clausiignore file
-    clausiignore_path = find_clausiignore_file(project_path)
-    ignore_spec = None
-
-    if clausiignore_path:
-        ignore_spec = parse_clausiignore_file(clausiignore_path)
-        if ignore_spec:
-            console.print(f"[green]Using .clausiignore:[/green] {clausiignore_path}", highlight=False)
-
-    # Parse command-line ignore patterns
-    cmd_ignore_spec = None
-    if ignore_patterns:
-        try:
-            if pathspec:
-                cmd_ignore_spec = gitignore_spec(ignore_patterns)
-                console.print(f"[green]Using command-line ignore patterns: {', '.join(ignore_patterns)}[/green]")
-        except Exception as e:
-            console.print(f"[yellow]Warning: Could not parse command-line ignore patterns: {e}[/yellow]")
-
-    if not ignore_spec and not cmd_ignore_spec:
-        return files, ignored_manifest
-
-    project_path_obj = Path(project_path).resolve()
     filtered_files = []
-
     for file_info in files:
-        file_path = Path(file_info["path"])
-        full_path = project_path_obj / file_path
-
-        # Check if file should be ignored
-        should_ignore = False
-
-        if ignore_spec and ignore_spec.match_file(str(file_path)):
-            should_ignore = True
-            ignored_manifest.append({"path": str(file_path), "rule": ".clausiignore"})
-            console.print(f"[dim]Ignoring {file_path} (matches .clausiignore)[/dim]")
-
-        if cmd_ignore_spec and cmd_ignore_spec.match_file(str(file_path)):
-            should_ignore = True
-            ignored_manifest.append({"path": str(file_path), "rule": "--ignore pattern"})
-            console.print(f"[dim]Ignoring {file_path} (matches command-line pattern)[/dim]")
-
-        if not should_ignore:
+        file_path = str(Path(file_info["path"]))
+        rule = matcher(file_path)
+        if rule:
+            ignored_manifest.append({"path": file_path, "rule": rule})
+            console.print(f"[dim]Ignoring {file_path} (matches {rule})[/dim]")
+        else:
             filtered_files.append(file_info)
 
+    matcher.warn_unmatched()
     ignored_count = len(files) - len(filtered_files)
     if ignored_count > 0:
         console.print(

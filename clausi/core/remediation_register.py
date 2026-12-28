@@ -69,8 +69,10 @@ def read_customer_edits(output_dir: Path) -> Dict[str, Dict[str, str]]:
         if not finding_id:
             continue
         edits[finding_id] = {
-            field: (row.get(column) or "").strip()
+            field: row[column].strip()
             for column, field in CUSTOMER_COLUMNS.items()
+            # Missing columns and short rows are not requests to clear a cell.
+            if row.get(column) is not None
         }
     return edits
 
@@ -91,9 +93,9 @@ def _row(finding: Dict[str, Any]) -> Dict[str, Any]:
         "Location": finding.get("location", ""),
         "Observed Condition": finding.get("explanation", ""),
         "Business Impact": finding.get("business_impact") or finding.get("why_this_matters", ""),
-        "Treatment": finding.get("treatment") or finding.get("recommended_solution", ""),
+        "Treatment": finding.get("treatment", finding.get("recommended_solution", "")),
         "Closure Evidence": finding.get("verification_criteria", ""),
-        "Owner": finding.get("owner") or finding.get("responsible_party", ""),
+        "Owner": finding.get("owner", finding.get("responsible_party", "")),
         "Target Date": finding.get("target_date", ""),
         "Status": finding.get("status", "Open"),
         "Ticket": finding.get("ticket", ""),

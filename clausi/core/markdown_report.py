@@ -21,6 +21,24 @@ def _real_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 NO_GAP = "No gap detected"
 NOT_ASSESSED = "Not assessed"
 INSUFFICIENT_EVIDENCE = "Insufficient evidence"
+PARTIAL_COVERAGE = "Partial coverage"
+SEVERITY_FILTERED = "Severity filtered"
+
+
+def _failed_files(meta: Dict[str, Any]) -> List[str]:
+    # A scoring warning happens after the files have been analyzed.
+    return [e for e in meta.get("failed_files") or []
+            if not str(e).startswith("remediation-effort scoring skipped:")]
+
+
+def _partial_files(meta: Dict[str, Any]) -> bool:
+    coverage = meta.get("coverage") or {}
+    return bool(_failed_files(meta) or meta.get("truncated_files") or meta.get("changed_since")
+                or coverage.get("unreadable") or coverage.get("skipped_symlinks"))
+
+
+def _severity_filtered(meta: Dict[str, Any]) -> bool:
+    return (meta.get("min_severity") or "info") != "info"
 
 
 def clause_state_without_findings(clause_id: str, audit_meta: Optional[Dict[str, Any]],
@@ -40,16 +58,18 @@ def clause_state_without_findings(clause_id: str, audit_meta: Optional[Dict[str,
     elif exclude and clause_id in exclude:
         return NOT_ASSESSED
 
-    failed = [e for e in meta.get("failed_files") or []
-              if not str(e).startswith("remediation-effort scoring skipped")]
-    analyzed = files_scanned - len(failed)
-    if failed and analyzed <= 0:
+    analyzed = files_scanned - len(_failed_files(meta))
+    if analyzed <= 0:
         return NOT_ASSESSED
 
     abstained = {e.get("file_path") for e in meta.get("not_assessed") or []
                  if e.get("clause_id") == clause_id}
-    if abstained and len(abstained) >= analyzed:
+    if len(abstained) >= analyzed:
         return INSUFFICIENT_EVIDENCE
+    if abstained or _partial_files(meta):
+        return PARTIAL_COVERAGE
+    if _severity_filtered(meta):
+        return SEVERITY_FILTERED
     return NO_GAP
 
 
@@ -64,23 +84,46 @@ def _apply_back_compat_defaults(findings: List[Dict[str, Any]]) -> None:
             f["finding_certainty"] = "High" if confidence >= 0.8 else ("Medium" if confidence >= 0.5 else "Low")
 
 
-def _calculate_audit_readiness(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _review_summary(findings: List[Dict[str, Any]], meta: Dict[str, Any],
+                    files_scanned: int, clauses: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Give both report formats the same next step, even when analysis was incomplete."""
     real = _real_findings(findings)
     critical = sum(1 for f in real if f.get("severity") == "critical")
     high = sum(1 for f in real if f.get("severity") == "high")
     high_clauses = len({f.get("clause_id") for f in real if f.get("severity") == "high"})
-    # Material gaps: any critical finding, or high-severity gaps across several
-    # clauses. Keying the verdict on criticals alone let it flip on one
-    # finding's severity - the least stable thing a model produces - so a
-    # project with no oversight, logging or explanations could read as
-    # "proceed with a plan" just because none of those was rated critical.
-    material = critical > 0 or high_clauses >= MATERIAL_HIGH_CLAUSES
-    level = "not_ready" if material else ("partial" if high else "ready")
-    # Blocking = the findings that drove the verdict: the criticals, or when
-    # there are none, the high findings that made the gaps material.
-    blocking = critical if critical else (high if material else 0)
-    return {"level": level, "critical_count": critical, "high_count": high,
-            "high_clause_count": high_clauses, "blocking_count": blocking}
+    analyzed = max(0, files_scanned - len(_failed_files(meta)))
+    states = {clause_state_without_findings(c.get("id", ""), meta, files_scanned)
+              for c in clauses or []}
+    in_scope = states - {NOT_ASSESSED}
+    if not analyzed:
+        label = NOT_ASSESSED
+        title = "Check the selected files and errors"
+        body = "No files produced usable results. Check the scan scope and retry any failed analyses."
+    elif clauses is not None and not in_scope and not real:
+        analyzed = 0
+        label = NOT_ASSESSED
+        title = "Check the clause selection"
+        body = "No clauses were selected for analysis. Check the regulation and clause filters."
+    elif not real and in_scope == {INSUFFICIENT_EVIDENCE}:
+        label = INSUFFICIENT_EVIDENCE
+        title = "Gather evidence for the selected clauses"
+        body = "The analysis could not judge any selected clause. Ask a reviewer what evidence is missing."
+    else:
+        if _partial_files(meta) or meta.get("not_assessed") or NOT_ASSESSED in states:
+            label = PARTIAL_COVERAGE
+        elif _severity_filtered(meta):
+            label = SEVERITY_FILTERED
+        else:
+            label = "Findings to review" if real else "No findings reported"
+        if real:
+            title = "Start with the most severe findings"
+            body = "Check each finding against the code and assign an owner for confirmed issues."
+        else:
+            title = "Review the scope and supporting evidence"
+            body = "Check which files and clauses were examined. An empty result does not establish compliance."
+    return {"label": label, "title": title, "body": body, "analyzed": analyzed,
+            "critical_count": critical, "high_count": high,
+            "urgent": critical > 0 or high_clauses >= MATERIAL_HIGH_CLAUSES}
 
 
 MATERIAL_HIGH_CLAUSES = 3
@@ -151,15 +194,11 @@ def _clip(text: Any, limit: int = 140) -> str:
 
 
 def _cost_label(audit_meta: Dict[str, Any]) -> str:
-    """What the scan cost, or who covered it when Clausi could not meter it.
-
-    A local agent CLI runs on the user's own sign-in, so the provider reports
-    zero. Printing that as "$0.0000" would state a price we never observed.
-    """
+    """An agent CLI's zero usage charge in metadata does not tell us the user's cost."""
     agent = audit_meta.get("cost_unmetered_by")
     if agent:
-        return f"Covered by your {agent} plan (not metered)"
-    return f"${audit_meta.get('cost', 0):.4f}"
+        return f"Check your {agent} billing settings. Clausi cannot measure this cost."
+    return f"${audit_meta['cost']:.4f}" if audit_meta.get("cost") is not None else "Not recorded"
 
 
 def _file_importance_score(file_path: str) -> int:
@@ -196,7 +235,8 @@ class MarkdownGenerator:
         (output_dir / "findings.md").write_text(findings_md, encoding="utf-8")
         paths["findings"] = str(output_dir / "findings.md")
 
-        compliance_md = self.generate_compliance_report_md(findings, project_name, regulation, audit_meta, files_scanned)
+        compliance_md = self.generate_compliance_report_md(
+            findings, project_name, regulation, audit_meta, files_scanned, all_clauses)
         (output_dir / "compliance_report.md").write_text(compliance_md, encoding="utf-8")
         paths["compliance_report"] = str(output_dir / "compliance_report.md")
 
@@ -208,45 +248,47 @@ class MarkdownGenerator:
         return paths
 
     def _footer(self) -> str:
-        # Precise wording: analysis is sent to the user's own AI provider, so
-        # "no data leaves your machine" would be false. Clausi never sees it.
         return (f"\n---\n*Generated by Clausi v{REPORT_VERSION} on "
-                f"{datetime.now().strftime('%Y-%m-%d %H:%M')} - analysis ran on this machine "
-                f"via your own AI provider; Clausi never received your code.*\n")
+                f"{datetime.now().strftime('%Y-%m-%d %H:%M')}. "
+                "The CLI uses your configured AI provider. It does not upload your code to Clausi.*\n")
 
     def _coverage_section(self, audit_meta) -> List[str]:
         """State what was not examined, so silence is never read as compliance."""
         coverage = audit_meta.get("coverage") or {}
         unsupported = coverage.get("skipped_unsupported_extension") or {}
+        excluded_dirs = coverage.get("skipped_excluded_directories") or {}
+        symlinks = coverage.get("skipped_symlinks") or []
         ignored = audit_meta.get("ignored_files") or []
         unreadable = coverage.get("unreadable") or []
         truncated = audit_meta.get("truncated_files") or []
-        failed = audit_meta.get("failed_files") or []
+        failed = _failed_files(audit_meta)
         not_assessed = audit_meta.get("not_assessed") or []
 
-        if not (unsupported or ignored or unreadable or truncated or failed
-                or not_assessed or audit_meta.get("passes") or audit_meta.get("changed_since")):
-            return []
-
         lines = ["## Coverage and Limits", "",
-                 "This report covers only the files listed as analyzed. Anything below was "
-                 "**not examined** - absence of a finding for it does not indicate compliance.", ""]
+                 "This automated check covers only the files and clauses examined. "
+                 "Absence of a finding does not indicate compliance. A person should verify the results.", ""]
 
+        if _severity_filtered(audit_meta):
+            lines += [f"- **Severity filter:** findings below `{audit_meta['min_severity']}` are hidden."]
+        if audit_meta.get("clauses_include") or audit_meta.get("clauses_exclude"):
+            lines += ["- **Clause selection:** see `traceability_matrix.md` for the scope of each clause."]
         if audit_meta.get("changed_since"):
             lines += [f"- **Partial scan:** only files changed since `{audit_meta['changed_since']}` "
-                      "were analyzed. Findings in other files are carried forward from the last "
-                      "full scan, not re-examined."]
+                      "were selected. Other files were not re-examined."]
         if unsupported:
             total = sum(unsupported.values())
             top = ", ".join(f"`{ext}` ({n})" for ext, n in list(unsupported.items())[:8])
             lines += [f"- **Unsupported file types:** {total} file(s) not read - {top}"]
         if ignored:
             lines += [f"- **Excluded by ignore rules:** {len(ignored)} file(s)"]
+        if excluded_dirs:
+            lines += [f"- **Excluded directories:** {sum(excluded_dirs.values())} skipped"]
+        if symlinks:
+            lines += [f"- **Skipped symbolic links:** {len(symlinks)}. See `scan_manifest.json` for paths."]
         if unreadable:
             lines += [f"- **Could not be read:** {len(unreadable)} file(s)"]
         if failed:
-            lines += [f"- **Failed during analysis:** {len(failed)} file(s) were sent for "
-                      "analysis but returned an error, so they produced no findings"]
+            lines += [f"- **Failed during analysis:** {len(failed)} file(s) produced no usable result"]
             for err in failed[:10]:
                 lines.append(f"  - {err}")
             if len(failed) > 10:
@@ -259,14 +301,11 @@ class MarkdownGenerator:
                              f"{t.get('original_chars')} characters analyzed")
         passes = audit_meta.get("passes") or 1
         if passes > 1:
-            lines += [f"- **Repeat analysis:** each file was analyzed {passes} times; "
-                      "every finding records how many passes detected it. A finding "
-                      "seen in a minority of passes is a weaker signal, not a weaker "
-                      "violation."]
+            lines += [f"- **Repeat analysis:** {passes} passes requested per file. "
+                      "Check the detection count for each finding."]
         elif audit_meta.get("passes") == 1:
-            lines += ["- **Single pass:** each file was analyzed once. Repeat runs of "
-                      "the same scan do not always return the same findings; use "
-                      "`--passes N` to measure how stable a result is."]
+            lines += ["- **Single pass:** a fresh analysis can return different findings. "
+                      "Use `--passes N` to measure how often a finding recurs."]
         if not_assessed:
             by_reason: Dict[str, int] = {}
             for entry in not_assessed:
@@ -274,8 +313,8 @@ class MarkdownGenerator:
                 by_reason[reason] = by_reason.get(reason, 0) + 1
             summary = ", ".join(f"{r.replace('_', ' ')} ({n})" for r, n in by_reason.items())
             lines += [f"- **Clauses not assessed:** {len(not_assessed)} clause/file "
-                      f"pair(s) the analysis declined to judge - {summary}. An "
-                      "abstention is not a pass; nothing was concluded."]
+                      f"pair(s) the analysis could not judge - {summary}. "
+                      "An abstention leaves the result unknown."]
             for entry in not_assessed[:10]:
                 lines.append(
                     f"  - `{entry.get('file_path')}` / {entry.get('clause_id')} - "
@@ -289,26 +328,22 @@ class MarkdownGenerator:
     def generate_findings_md(self, findings, project_name, regulation, audit_meta, files_scanned=0,
                              all_clauses=None) -> str:
         real = _real_findings(findings)
-        readiness = _calculate_audit_readiness(findings)
-        effort = _calculate_remediation_effort(findings)
+        review = _review_summary(real, audit_meta, files_scanned, all_clauses)
+        effort = _calculate_remediation_effort(real) if real else "Not estimated"
         titles = {c.get("id", ""): c.get("title", "") for c in (all_clauses or [])}
         themes = _calculate_top_risk_themes(findings, clause_titles=titles)
         priority_items = _get_priority_remediation_items(findings)
 
-        readiness_labels = {"ready": "READY", "partial": "PARTIALLY READY", "not_ready": "NOT READY"}
         lines = [f"# Compliance Findings: {project_name}", "", f"**Regulation:** {regulation}  ",
                  f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M')}", ""]
 
-        lines += ["## Audit Readiness", "",
-                  f"**Status:** {readiness_labels.get(readiness['level'], readiness['level'])}  ",
-                  f"**Blocking issues:** {readiness['blocking_count']}  ",
-                  f"**High-risk gaps:** {readiness['high_count']}", ""]
+        lines += [f"## {review['label']}", "", review["body"], ""]
 
         lines += ["## Executive Summary", "", "| Metric | Value |", "|---|---|",
-                  f"| Files Scanned | {files_scanned} |",
+                  f"| Files analyzed | {review['analyzed']} of {files_scanned} selected |",
                   f"| Total Findings | {len(real)} |",
-                  f"| Blocking Issues | {readiness['blocking_count']} |",
-                  f"| High-Risk Gaps | {readiness['high_count']} |",
+                  f"| Critical findings | {review['critical_count']} |",
+                  f"| High severity findings | {review['high_count']} |",
                   f"| Remediation Effort | {effort} |",
                   f"| Cost | {_cost_label(audit_meta)} |", ""]
 
@@ -321,10 +356,10 @@ class MarkdownGenerator:
 
         resolved = audit_meta.get("resolved_findings") or []
         if resolved:
-            lines += ["## Resolved Since Prior Assessment", "",
-                      f"{len(resolved)} finding(s) previously reported are no longer detected. "
-                      "Confirm each was genuinely remediated rather than moved, renamed, or "
-                      "excluded from this scan's scope before treating it as closed.", "",
+            lines += ["## Previously reported findings to verify", "",
+                      f"{len(resolved)} prior finding(s) are missing from this report. "
+                      "Check for failed analysis, changed scope, severity filters or moved code. "
+                      "Verify each fix before closing a finding.", "",
                       "| Finding ID | Clause | Severity | File | Last Recorded Status |",
                       "|---|---|---|---|---|"]
             for r in resolved:
@@ -362,6 +397,8 @@ class MarkdownGenerator:
             lines.append(f"### {i}. `{f.get('finding_id', f'F-{i:03d}')}` - `{f.get('clause_id')}` - {f.get('severity', '').upper()}")
             lines.append("")
             lines.append(f"**File:** `{f.get('file_path')}` ({f.get('location', 'N/A')})  ")
+            if (f.get("detection_passes") or 1) > 1:
+                lines.append(f"**Detected:** {f.get('detection_count', 1)} of {f['detection_passes']} passes  ")
             lines.append(f"**Certainty:** {f.get('finding_certainty')} | "
                           f"**Effort:** {f.get('remediation_complexity')} | "
                           f"**Owner:** {f.get('owner') or f.get('responsible_party')} | "
@@ -402,19 +439,21 @@ class MarkdownGenerator:
         lines.append(self._footer())
         return "\n".join(lines)
 
-    def generate_compliance_report_md(self, findings, project_name, regulation, audit_meta, files_scanned=0) -> str:
+    def generate_compliance_report_md(self, findings, project_name, regulation, audit_meta,
+                                      files_scanned=0, all_clauses=None) -> str:
         real = _real_findings(findings)
-        readiness = _calculate_audit_readiness(findings)
+        review = _review_summary(real, audit_meta, files_scanned, all_clauses)
         priority_items = _get_priority_remediation_items(findings)
-        readiness_labels = {"ready": "READY", "partial": "PARTIALLY READY", "not_ready": "NOT READY"}
 
         lines = [f"# Executive Compliance Report: {project_name}", "", f"**Regulation:** {regulation}  ",
-                 f"**Status:** {readiness_labels.get(readiness['level'], readiness['level'])}", ""]
+                 "", f"## {review['label']}", "", review["body"], ""]
 
         lines += ["## Summary", "", "| Metric | Value |", "|---|---|",
-                  f"| Files Scanned | {files_scanned} |",
+                  f"| Files analyzed | {review['analyzed']} of {files_scanned} selected |",
                   f"| Total Findings | {len(real)} |",
-                  f"| Blocking Issues | {readiness['blocking_count']} |", ""]
+                  f"| Critical findings | {review['critical_count']} |",
+                  f"| High severity findings | {review['high_count']} |", ""]
+        lines += self._coverage_section(audit_meta)
 
         severity_counts: Dict[str, int] = {}
         for f in real:
@@ -438,10 +477,12 @@ class MarkdownGenerator:
                 lines.append(f"- **{f.get('clause_id')}**: {_clip(f.get('explanation', ''))}")
             lines.append("")
 
-        lines += ["## Next Steps", "",
-                   "- [ ] Review all critical and high-severity findings",
-                   "- [ ] Assign owners to priority remediation items",
-                   "- [ ] Re-run `clausi scan` after fixes to confirm resolution", ""]
+        lines += ["## Next Steps", "", "- [ ] Review coverage and investigate any missing evidence."]
+        if real:
+            lines += ["- [ ] Review all critical and high-severity findings.",
+                      "- [ ] Assign owners to confirmed issues.",
+                      "- [ ] Test each fix and compare the next scan with this one."]
+        lines.append("")
 
         lines.append(self._footer())
         return "\n".join(lines)
@@ -450,14 +491,16 @@ class MarkdownGenerator:
                                         audit_meta=None, files_scanned=0) -> str:
         real = _real_findings(findings)
         by_clause: Dict[str, List[Dict[str, Any]]] = {}
-        for i, f in enumerate(real, 1):
-            f["_finding_ref"] = f"F-{i:03d}"
-            by_clause.setdefault(f.get("clause_id", ""), []).append(f)
+        for i, f in enumerate(sorted(real, key=calculate_impact_score, reverse=True), 1):
+            by_clause.setdefault(f.get("clause_id", ""), []).append({
+                "id": f.get("finding_id") or f"F-{i:03d}", "severity": f.get("severity", "medium"),
+            })
 
+        review = _review_summary(real, audit_meta or {}, files_scanned, all_clauses)
         lines = [f"# Traceability Matrix: {project_name}", "", f"**Regulation:** {regulation}", "",
-                 "No status here means a clause is met. **No gap detected**: nothing was flagged in the "
-                 "files that were read. **Not assessed**: the clause was not checked in this scan. "
-                 "**Insufficient evidence**: the scanned files could not settle it.", "",
+                 f"## {review['label']}", "", review["body"], "",
+                 "These results require human review. A missing finding cannot establish compliance. "
+                 "See **Coverage and Limits** in `findings.md` for skipped files and filters.", "",
                  "| Clause | Title | Findings | Status | IDs |", "|---|---|---|---|---|"]
 
         for clause in all_clauses:
@@ -469,10 +512,10 @@ class MarkdownGenerator:
             if count == 0:
                 status = clause_state_without_findings(clause_id, audit_meta, files_scanned)
             else:
-                max_sev = min((SEVERITY_RANK.get(f.get("severity", "medium"), 2) for f in clause_findings), default=2)
-                status = {0: "\U0001F534 critical", 1: "\U0001F7E0 important"}.get(max_sev, "\U0001F7E1 minor")
+                severity = min((f["severity"] for f in clause_findings), key=lambda s: SEVERITY_RANK.get(s, 2))
+                status = f"Potential gap - {severity}"
 
-            ids = ", ".join(f["_finding_ref"] for f in clause_findings[:5])
+            ids = ", ".join(f["id"] for f in clause_findings[:5])
             if count > 5:
                 ids += f" (+{count - 5} more)"
 

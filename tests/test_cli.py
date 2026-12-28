@@ -1,5 +1,6 @@
 """Tests for the Clausi CLI (local, BYOK)."""
 
+import json
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -13,6 +14,62 @@ from clausi.core.scanner import scan_directory
 def runner():
     """Create a CLI runner."""
     return CliRunner()
+
+
+@pytest.mark.parametrize("provider", ["--openai", "--claude", "--claude-code", "--codex"])
+@pytest.mark.parametrize("key", [None, "never-send-this-key"])
+def test_preview_never_authenticates_or_starts_an_agent(runner, tmp_path, provider, key):
+    (tmp_path / "app.py").write_text("pass")
+    with patch("clausi.cli._validate_and_get_api_key") as validate, \
+         patch("openai.OpenAI") as openai, patch("anthropic.Anthropic") as claude, \
+         patch("clausi.core.ai_provider.subprocess.run") as agent:
+        result = runner.invoke(cli, ["scan", str(tmp_path), "-r", "GDPR", provider, "--dry-run"],
+                               env={"ANTHROPIC_API_KEY": key, "OPENAI_API_KEY": key})
+    assert result.exit_code == 0, result.output
+    assert "app.py" in result.output
+    assert "never-send-this-key" not in result.output
+    for call in (validate, openai, claude, agent):
+        call.assert_not_called()
+    assert list(tmp_path.iterdir()) == [tmp_path / "app.py"]
+
+
+def test_inherited_key_prompts_even_for_small_agent_scan(runner, tmp_path):
+    (tmp_path / "app.py").write_text("pass")
+    with patch("clausi.core.ai_provider.ClaudeCodeProvider.is_available", return_value=True), \
+         patch("clausi.core.ai_provider.subprocess.run") as agent:
+        result = runner.invoke(cli, ["scan", str(tmp_path), "-r", "GDPR", "--claude-code"],
+                               input="n\n", env={"ANTHROPIC_API_KEY": "never-print-this-key"})
+    assert "ANTHROPIC_API_KEY" in result.output and "Continue?" in result.output
+    assert "never-print-this-key" not in result.output
+    assert "cancelled" in result.output
+    agent.assert_not_called()
+
+
+def test_agent_scan_rejects_unenforceable_api_budget(runner, tmp_path):
+    result = runner.invoke(cli, ["scan", str(tmp_path), "-r", "GDPR", "--codex", "--max-cost", "1"])
+    assert result.exit_code == 2 and "cannot limit Codex billing" in result.output
+
+
+def test_rejected_key_is_not_echoed(runner, tmp_path):
+    key = "never-print-this-key"
+    with patch("openai.OpenAI", side_effect=ValueError(f"Rejected {key}")):
+        result = runner.invoke(cli, ["scan", str(tmp_path), "-r", "GDPR", "--openai"],
+                               env={"OPENAI_API_KEY": key})
+    assert result.exit_code == 2 and key not in result.output
+
+
+@pytest.mark.parametrize("command", [["scan"], ["docs", "generate"]])
+def test_linked_project_root_does_not_create_reports(command, runner, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    link = tmp_path / "alias"
+    try:
+        link.symlink_to(project, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks unavailable")
+    result = runner.invoke(cli, [*command, str(link), "--claude-code"])
+    assert result.exit_code == 2 and "link or junction" in result.output
+    assert not list(project.iterdir())
 
 
 def test_scan_directory(tmp_path):
@@ -52,6 +109,8 @@ def test_scan_command_local_flow(runner, tmp_path):
     test_dir = tmp_path / "test_project"
     test_dir.mkdir()
     (test_dir / "test.py").write_text("print('Hello, World!')")
+    (test_dir / "private.py").write_text("private")
+    (test_dir / ".clausiignore").write_text("private.py")
 
     findings = [{
         "clause_id": "Article-9",
@@ -82,6 +141,9 @@ def test_scan_command_local_flow(runner, tmp_path):
     assert (reports_dir / "report.pdf").stat().st_size > 5_000
     assert (reports_dir / "remediation_register.csv").exists()
     assert (reports_dir / "scan_snapshot.json").exists()
+    manifest = json.loads((reports_dir / "scan_manifest.json").read_text())
+    assert manifest["analyzed"]["file_count"] == 1
+    assert manifest["not_analyzed"]["ignored_by_rule"][0]["path"] == "private.py"
     assert (test_dir / ".clausi" / "remediation.yml").exists()
 
 
