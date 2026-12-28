@@ -5,6 +5,7 @@ Ask Claude Code or Codex to check your code for potential gaps under the EU AI A
 Try:
 
 - "Scan this project for potential GDPR gaps"
+- "Check the src folder against the EU AI Act"
 - "Go through the Clausi findings and help me fix them"
 
 ## Install
@@ -34,11 +35,11 @@ The plugin works on your own machine, in a command-line or desktop coding sessio
 
 ## What it runs, sends and writes
 
-- **Runs** the free, open-source [Clausi command-line tool](https://pypi.org/project/clausi/). You install it yourself; the plugin never installs or upgrades anything.
+- **Runs** the free, open-source [Clausi command-line tool](https://pypi.org/project/clausi/). You install it yourself; the plugin never installs or upgrades anything. The plugin has no MCP servers: its scan skill asks your coding agent to run the `clausi` command on your computer.
 - **Sends** the contents of each scanned file, up to 60,000 characters per file, to your own AI provider. By default that is Anthropic through your signed-in Claude Code, or OpenAI through your signed-in Codex, and it counts toward your plan's usage. An API key is used only if you ask for it. You see the file count and agree before a scan starts. Files listed in `.clausiignore` are left out.
 - **Writes** reports to `clausi/reports/` and finding status to `.clausi/` in your project, and keeps a result cache and settings in `~/.clausi/`. The reports quote your source code.
 
-There is no Clausi server or account, and the plugin has no hooks, background processes or telemetry.
+You do not need a Clausi account, and your code, results and reports are never sent to Clausi. The plugin has no hooks, background processes or telemetry. See the [privacy policy](https://clausi.ai/privacy).
 
 ## Limits
 

@@ -11,7 +11,7 @@
   "interface": {
     "displayName": "Clausi",
     "shortDescription": "Find compliance gaps in code",
-    "longDescription": "Clausi reads your code clause by clause and flags potential gaps under the EU AI Act, GDPR, HIPAA, ISO/IEC 42001 and SOC 2, each with the file and lines to check and a suggested fix. The free command-line tool runs on your machine with your own AI account, and there is no Clausi server: the files it scans go only to the AI provider you choose. It is an automated first pass for a person to review, not legal advice or a certification.",
+    "longDescription": "Clausi reads your code clause by clause and flags potential gaps under the EU AI Act, GDPR, HIPAA, ISO/IEC 42001 and SOC 2, each with the file and lines to check and a suggested fix. The free command-line tool runs on your machine with your own AI account, and nothing is sent to Clausi: the files it scans go only to the AI provider you choose. It is an automated first pass for a person to review, not legal advice or a certification.",
     "developerName": "Rosenfeld Labs",
     "category": "Developer Tools",
     "capabilities": ["Read", "Write"],

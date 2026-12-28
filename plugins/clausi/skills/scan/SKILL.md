@@ -5,7 +5,7 @@ description: Scan a codebase for potential EU AI Act, GDPR, HIPAA, ISO/IEC 42001
 
 # Scan a project with Clausi
 
-Clausi is a free command-line tool. It sends each source file it scans to the user's own AI, one call per file, and writes reports into the project. There is no Clausi server.
+Clausi is a free command-line tool. It sends each source file it scans to the user's own AI, one call per file, and writes reports into the project. Nothing is sent to Clausi.
 
 ## 1. Settle the scope
 
