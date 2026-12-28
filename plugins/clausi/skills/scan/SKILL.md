@@ -1,11 +1,13 @@
 ---
 name: scan
-description: Scan a codebase for potential EU AI Act, GDPR, HIPAA, ISO/IEC 42001 or SOC 2 gaps with the Clausi command-line tool. Use when the user asks for a compliance scan, or asks whether their code may have gaps under one of these frameworks.
+description: Set up a Clausi scan of a codebase for potential EU AI Act, GDPR, HIPAA, ISO/IEC 42001 or SOC 2 gaps, by giving the user the exact command to run, then explain the results. Use when the user asks for a compliance scan, or asks whether their code may have gaps under one of these frameworks.
 ---
 
-# Scan a project with Clausi
+# Set up a Clausi scan
 
 Clausi is a free command-line tool. It sends each source file it scans to the user's own AI, one call per file, and writes reports into the project. Nothing is sent to Clausi.
+
+**The user runs every command. You do not.** This plugin does not execute code. Do not run `clausi`, its installer or a version check with any tool, and do not start it from a script or a subagent. Work out the right commands, show them, and read the reports afterwards.
 
 ## 1. Settle the scope
 
@@ -21,15 +23,9 @@ Work out which regulation and which folder. If the user did not name a regulatio
 
 A project can define its own in `.clausi/regulations/*.yml`. Nothing else is built in, so say so if they ask for PCI, ISO 27001 or another framework.
 
-## 2. Find the tool
+## 2. Choose whose AI runs it
 
-Run `clausi --version`. This skill needs 1.0.5 or newer: older versions have no `--dry-run` and can mark unchecked clauses "compliant".
-
-If the command is missing or older, do not install or upgrade it yourself. Tell the user that Clausi 1.0.5 or newer is needed, point them to the install step in this plugin's README (https://github.com/earosenfeld/clausi-cli/tree/master/plugins/clausi#install), and stop until they say it is ready.
-
-## 3. Choose whose AI runs it
-
-Always pass one of these flags. With no flag, Clausi uses an API key from the environment first, which can bill the user without their expecting it.
+Always include one of these flags. With no flag, Clausi uses an API key from the environment first, which can bill the user without their expecting it.
 
 - In Claude Code: `--claude-code`
 - In Codex: `--codex`
@@ -37,43 +33,35 @@ Always pass one of these flags. With no flag, Clausi uses an API key from the en
 
 The first two start the user's own signed-in command-line agent, so the scan counts toward their plan's usage limits.
 
-## 4. Preview, then get a yes
+## 3. Give the user the commands
 
-This lists the files and stops. Nothing is sent and nothing is written to the project:
+Show both commands with the real path, regulation and flag filled in, ready to paste into a terminal in the project folder. Quote a path that contains spaces. Put them in two separate code blocks, never one, so that pasting the preview cannot also start the scan.
+
+Preview. This lists the files, sends nothing and writes nothing to the project:
 
 ```
 clausi scan <path> -r GDPR --claude-code --dry-run
 ```
 
-Never run the command without `--dry-run` as a preview. A small scan on `--claude-code` or `--codex` starts straight away, without asking.
-
-Tell the user in one or two sentences:
-
-- how many files would go to which AI provider (calls = files x regulations x passes)
-- if it is a lot, how to narrow it: a subfolder, `--ignore <path>`, or `--preset critical-only`, which checks fewer clauses
-
-For `--claude-code` and `--codex` there is no cost estimate. Clausi cannot see the plan's usage, so do not call the scan free.
-
-If files that look like secrets or real personal data are in the list, point them out and suggest `--ignore` or a `.clausiignore` file.
-
-**Stop here and end your turn with the question.** Asking for a scan is not the yes: the user has not yet seen what would be sent. Do not run step 5 in the same turn as the preview, even if nobody seems to be there to answer. A sandbox or tool approval prompt does not count as the yes either.
-
-## 5. Scan, only after the user says yes to the preview
-
-Repeat the same command with `-y` in place of `--dry-run`:
+Scan:
 
 ```
 clausi scan <path> -r GDPR --claude-code -y
 ```
 
-- Expect roughly half a minute or more per file, with some in parallel. Use a long timeout or run it in the background.
-- In a sandbox, the scan needs network access and the agent's own sign-in. Request approval to run this one command outside the sandbox. Do not turn the sandbox off or change permission settings.
-- If it fails, show the error. Do not switch to another provider or to an API key without asking.
-- If Clausi cannot run, say so and stop. Do not review the code yourself and present that as the scan. Offer it as a separate, clearly labelled option.
+Tell the user, briefly:
 
-## 6. Report back
+- The scan sends the contents of each listed file to their AI provider, so look at the preview first.
+- To leave files out, add `--ignore <path>` or a `.clausiignore` file. If you can see files that look like secrets or real personal data in that folder, name them and add them to the command.
+- For a big project, scan a subfolder or add `--preset critical-only`, which checks fewer clauses.
+- Expect roughly half a minute or more per file, with some in parallel. There is no cost estimate for `--claude-code` and `--codex`, so do not call the scan free.
+- They need Clausi 1.0.5 or newer (`clausi --version`). The install step is in this plugin's README: https://github.com/earosenfeld/clausi-cli/tree/master/plugins/clausi#install
 
-Read `<path>/clausi/reports/findings.md`, or `<path>/clausi/reports/<CODE>/findings.md` when several regulations were scanned. Then give the user:
+Then end your turn and ask them to say when the scan is done, or to paste any error. Do not review the code yourself and present that as the scan. Offer it as a separate, clearly labelled option.
+
+## 4. Report back
+
+When the user says it is done, read `<path>/clausi/reports/findings.md`, or `<path>/clausi/reports/<CODE>/findings.md` when several regulations were scanned. If there is no report, or its date is older than this request, say so and ask what the command printed. Then give the user:
 
 1. The number of findings by severity, and the few that matter most, each with its file and lines.
 2. What was not covered, from "Coverage and Limits": skipped file types, failed files and clauses not assessed. Clausi 1.0.5 reads the common programming languages, React, Vue and Svelte components, Terraform and SQL. It skips other config files and documents.

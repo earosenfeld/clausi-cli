@@ -6,7 +6,7 @@
     {
       "name": "clausi",
       "source": "./plugins/clausi",
-      "description": "Check a codebase for potential EU AI Act, GDPR, HIPAA, ISO 42001 and SOC 2 gaps, then work through the findings."
+      "description": "Set up a scan of your code for potential EU AI Act, GDPR, HIPAA, ISO 42001 and SOC 2 gaps with the free Clausi CLI, then work through the findings."
     }
   ]
 }
