@@ -20,27 +20,16 @@ uv tool install "clausi>=1.0.6"
 pipx install "clausi>=1.0.6"
 ```
 
-Then add the plugin to Claude Code or Codex.
-
-**Claude Code**
+Then add the plugin to Claude Code.
 
 ```bash
 claude plugin marketplace add earosenfeld/clausi-cli
 claude plugin install clausi@clausi
 ```
 
-**Codex**
-
-```bash
-codex plugin marketplace add earosenfeld/clausi-cli
-codex plugin add clausi@clausi
-```
-
 ## What runs
 
-The plugin contains two written skills. It bundles no executable code, installers, hooks, MCP servers or telemetry. It instructs the assistant to leave commands and tests to you. Your host enforces tool permissions. For example, start Codex with `codex --disable shell_tool` and disable any other tools that can execute code. Without native file access, share only redacted excerpts.
-
-**Why upgrade.** Before 1.0.6, local agents can run project hooks and open excluded files. Subfolder rules can miss files, links can point outside the project and `--openai --dry-run` checks your key with the configured OpenAI endpoint.
+The plugin contains two written skills. It bundles no executable code, installers, hooks, MCP servers or telemetry. It instructs the assistant to leave commands and tests to you. Your host enforces tool permissions. Claude Code applies the skills' rule against running commands. Other hosts may not, so check your host's settings. Without native file access, share only redacted excerpts.
 
 **Preview first.** Run the suggested `--dry-run` command yourself. It sends no source and writes no reports. Check for secrets, personal data, unintended files and unmatched rules. Clausi uses `.clausiignore` and `--ignore`. It does not use `.gitignore`. When scanning `src`, exclude `src/fixtures/` with `--ignore "fixtures/"`. Repeat the preview after changes. Run the separate scan command only when the list looks right.
 
@@ -49,7 +38,7 @@ During the scan, Clausi starts each agent in a fresh temporary directory with re
 ## Data and billing
 
 - **Scan.** For uncached analysis the CLI sends the relative path, regulation clauses and the first 60,000 source characters per file by default to your configured AI. You can change `scan.max_file_chars` in `~/.clausi/config.yml`. Each regulation and pass adds work. Cache hits and retries affect call counts.
-- **Provider.** Direct API mode uses Anthropic or OpenAI. Claude Code and Codex use their configured provider and credentials. Claude Code can bill an existing `ANTHROPIC_API_KEY` automatically. Check your settings before you scan.
+- **Provider.** The suggested commands run the scan through your own Claude Code or Codex, with the provider and billing set up there. If an API key is set in your environment, Claude Code may bill that key instead of your subscription. Check your settings before you scan.
 - **Review.** Your current assistant processes the report and relevant code, which may contain source snippets and personal information. Its provider can differ from the scan provider. Provider use and retention depend on your agreement and settings. See [Anthropic](https://www.anthropic.com/legal/privacy) and [OpenAI](https://openai.com/policies/privacy-policy/).
 - **Local files.** By default, the CLI saves reports in `<scan-root>/clausi/reports/`, workflow status in `<scan-root>/.clausi/remediation.yml`, and settings and cached results under `~/.clausi/`. Reports and status persist until you remove or replace them. Cache entries expire after 30 days by default. Review files before sharing or committing them.
 - **Edits.** The assistant changes only selected findings and can update the local remediation register on request. Clausi receives no scan or review data. No Clausi account is required. See the [privacy policy](https://clausi.ai/privacy) and [terms](https://clausi.ai/terms). Intended for adults 18 and older.

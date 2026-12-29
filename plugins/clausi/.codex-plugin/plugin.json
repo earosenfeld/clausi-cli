@@ -1,6 +1,6 @@
 {
   "name": "clausi",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Set up a scan of your code for potential EU AI Act, GDPR, HIPAA, ISO 42001 and SOC 2 gaps with the free Clausi CLI, then work through the findings.",
   "author": { "name": "Rosenfeld Labs", "url": "https://clausi.ai" },
   "homepage": "https://clausi.ai",

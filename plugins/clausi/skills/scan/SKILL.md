@@ -29,13 +29,13 @@ Repeat `-r` for multiple regulations. Other frameworks require user-supplied pac
 ## Choose the provider
 
 - In Claude Code use `--claude-code`. In Codex use `--codex`. In other hosts, ask which CLI they have.
-- Explain that the agent's configuration determines routing and billing. Claude Code can use an existing `ANTHROPIC_API_KEY` automatically. Check billing settings before scanning.
-- Only on request use `--claude` or `--openai` with the user's chosen `--max-cost` in dollars. Ask for the budget if missing. Never ask for a key.
-- Always specify the provider. Without a flag, an available saved agent takes precedence over API keys, then Clausi tries other installed agents.
+- Explain that the agent's own configuration determines routing and billing. Claude Code may bill an API key set in the user's environment instead of their subscription. Ask them to check billing settings before scanning.
+- This plugin prepares Claude Code and Codex scans only. For any other provider, say that `clausi scan --help` lists the options and stop there. Never ask for a key.
+- Always specify the provider. Without a flag, Clausi picks one itself.
 
 ## Show two commands
 
-Tell the user to use Clausi 1.0.6 or newer. In older versions an agent can run project hooks and access excluded files. If they report an older version, point to the [install instructions](https://github.com/earosenfeld/clausi-cli/tree/master/plugins/clausi#install) and stop. They can still review existing reports.
+Tell the user to use Clausi 1.0.6 or newer, because older versions have known safety faults. If they report an older version, ask them to update it with the installer they used and stop. They can still review existing reports.
 
 Give copyable commands for their terminal in the project folder. Use the same folder, provider, scope and exclusions in both. Quote paths and patterns safely for their shell. If a path cannot be quoted safely, ask the user to open a terminal there and use `.`. Never include confirmation bypasses.
 

@@ -2,7 +2,7 @@
 
 Clausi flags potential gaps in source code under the EU AI Act, GDPR, ISO/IEC 42001, HIPAA and SOC 2. Each finding gives a reviewer a location and a suggested fix. Results can vary and miss context. They cannot establish compliance, replace legal advice or certify a system.
 
-Free CLI · Python 3.10+ · MIT · [Claude Code and Codex plugin](plugins/clausi/README.md)
+Free CLI · Python 3.10+ · MIT · [Claude Code and Codex plugin](#plugin)
 
 ## Where your code goes
 
@@ -27,7 +27,8 @@ The optional plugin gives you commands to run yourself. During review your assis
 9. [Custom Regulations](#custom-regulations)
 10. [CLI Reference](#cli-reference)
 11. [GitHub Actions](#github-actions)
-12. [License](#license)
+12. [Plugin](#plugin)
+13. [License](#license)
 
 ---
 
@@ -533,6 +534,30 @@ Use one `--ignore` per additional exclusion. When scanning `src`, both `secret.p
 ```bash
 clausi scan src -r GDPR --codex --ignore "secret.py" --ignore "fixtures/" --dry-run
 ```
+
+---
+
+## Plugin
+
+The optional plugin for Claude Code and Codex gives you the preview and scan commands to run yourself, then helps you check the findings against your code. It is two written skills with no executable code. See [what it does and what it shares](plugins/clausi/README.md).
+
+Install the CLI first, then add the plugin from this repository.
+
+**Claude Code**
+
+```bash
+claude plugin marketplace add earosenfeld/clausi-cli
+claude plugin install clausi@clausi
+```
+
+**Codex**
+
+```bash
+codex plugin marketplace add earosenfeld/clausi-cli
+codex plugin add clausi@clausi
+```
+
+Claude Code applies the skills' rule against running commands. Codex does not, so start it with `codex --disable shell_tool` and turn off any other tool that can execute code if you want the same limit.
 
 ---
 
